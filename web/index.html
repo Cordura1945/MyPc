@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="MyPC">
+<meta name="theme-color" content="#07090f">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icons/icon-180.png">
+<link rel="icon" href="/icons/icon-192.png">
+<link rel="stylesheet" href="/style.css">
+<title>MyPC</title>
+</head>
+<body>
+
+<main id="boot" class="screen boot">
+  <div class="boot-logo"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></div>
+  <div class="boot-title">MyPC</div>
+  <div id="boot-name" class="boot-name"></div>
+  <div class="boot-track"><div id="boot-bar" class="boot-bar"></div></div>
+  <div id="boot-text" class="boot-text">Starte …</div>
+</main>
+
+<main id="lock" class="screen lock hidden">
+  <div class="lock-icon"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div>
+  <div id="lock-msg" class="lock-msg">PIN eingeben</div>
+  <div id="pin-dots" class="pin-dots"></div>
+  <div id="keypad" class="keypad"></div>
+</main>
+
+<main id="offline" class="screen offline hidden">
+  <div class="offline-icon"><svg viewBox="0 0 24 24"><path d="M3 3l18 18M8.5 16.5a5 5 0 0 1 7 0M5 13a10 10 0 0 1 5.2-2.8M19 13a10 10 0 0 0-2.4-1.7M2 9.5a15 15 0 0 1 4.4-2.9M22 9.5A15 15 0 0 0 11 5.1"/><circle cx="12" cy="20" r="1"/></svg></div>
+  <h1>PC nicht erreichbar</h1>
+  <p id="offline-msg" class="muted"></p>
+  <ul class="hints">
+    <li>Ist Tailscale auf dem iPhone verbunden?</li>
+    <li>Ist der PC eingeschaltet und online?</li>
+    <li>Mullvad an? iOS erlaubt nur ein VPN gleichzeitig.</li>
+  </ul>
+  <button id="retry" class="btn primary">Erneut versuchen</button>
+</main>
+
+<main id="home" class="screen home hidden">
+  <header class="home-head">
+    <div id="home-name" class="home-name"></div>
+    <div id="home-os" class="muted small"></div>
+  </header>
+  <div class="pills">
+    <span class="pill">CPU <b id="stat-cpu">–</b></span>
+    <span class="pill">RAM <b id="stat-ram">–</b></span>
+    <span class="pill" id="stat-up"></span>
+  </div>
+  <div id="home-grid" class="grid"></div>
+  <nav id="dock" class="dock"></nav>
+</main>
+
+<section id="view" class="view hidden">
+  <header class="view-head">
+    <button id="view-back" class="back"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg>Home</button>
+    <div id="view-title" class="view-title"></div>
+    <div id="view-action" class="view-action"></div>
+  </header>
+  <div id="view-body" class="view-body"></div>
+</section>
+
+<div id="sheet" class="sheet hidden"></div>
+<div id="toast" class="toast"></div>
+
+<script src="/app.js"></script>
+</body>
+</html>

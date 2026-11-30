@@ -1,0 +1,75 @@
+# MyPC – dein PC als App auf dem iPhone
+
+Du tippst auf das MyPC-Icon, siehst eine Boot-Animation und landest auf einem Handy-Startbildschirm: Dateien, Terminal (PowerShell), Task-Manager, alle installierten Programme, eigene Aktionen, Energie (Sperren, Neustart, Herunterfahren).
+
+**So funktioniert es:** Auf dem PC läuft `MyPC-Agent.exe`. Er stellt die App bereit und ist **nur über dein Tailscale-Netz** erreichbar, nicht öffentlich im Internet. Auf dem iPhone legst du die Seite als App auf den Home-Bildschirm. Es gibt kein Sideloading und kein Neusignieren.
+
+---
+
+## Einrichtung (einmalig)
+
+### 1. PC vorbereiten
+- Mini-PC mit Windows 11, am besten per **LAN-Kabel** am Router.
+- **BIOS:** „Restore on AC Power Loss“ bzw. „Power On after Power Failure“ auf **On**. Dann startet der PC nach einem Stromausfall wieder.
+- **Automatische Anmeldung** einrichten, damit MyPC nach einem Neustart ohne Eingabe am PC wieder läuft. Unter Windows 11 kann Microsoft das je nach Konto verhindern: bei Microsoft-Konten erst unter *Einstellungen → Konten → Anmeldeoptionen* „Windows Hello-Anmeldung … erforderlich“ ausschalten, dann `netplwiz` → Haken entfernen.
+  ⚠️ Folge: Wer physisch am PC sitzt, ist sofort angemeldet. Für einen Mini-PC, der zu Hause steht, ist das meist okay.
+
+### 2. Tailscale
+1. Tailscale auf PC **und** iPhone installieren, mit demselben Konto anmelden.
+2. In der Tailscale-Verwaltung (login.tailscale.com → DNS): **MagicDNS** und **HTTPS Certificates** aktivieren.
+
+### 3. MyPC-Agent installieren
+1. Die `MyPC-Agent.exe` aus GitHub Actions laden (Repo → *Actions* → letzter Lauf → *Artifacts*).
+2. Auf dem PC z. B. nach `C:\MyPC\` kopieren und doppelklicken.
+   SmartScreen meldet „unbekannte App“, weil die Datei nicht signiert ist: *Weitere Informationen → Trotzdem ausführen*.
+3. Ein Fenster zeigt deine **PIN**. Schreib sie dir auf. Autostart wird automatisch eingerichtet.
+4. PowerShell öffnen und einmal ausführen:
+   ```
+   tailscale serve --bg 8765
+   ```
+   Es erscheint deine Adresse, z. B. `https://mini-pc.tailxxxx.ts.net`.
+
+### 4. iPhone
+1. Tailscale einschalten.
+2. Die Adresse in **Safari** öffnen und die PIN eingeben.
+3. *Teilen → Zum Home-Bildschirm*. Ab jetzt startet MyPC im Vollbild wie eine App.
+
+**Mullvad:** iOS erlaubt nur **ein** VPN gleichzeitig. Entweder Mullvad für MyPC kurz aus, oder das *Mullvad-Add-on* in Tailscale nutzen (Mullvad als Exit-Node). Dann läuft beides über Tailscale.
+
+---
+
+## Bedienung
+- **Kachel antippen** startet das Programm. **Lange drücken** öffnet ein Menü (z. B. Kachel entfernen).
+- **Alle Apps:** Liste aller installierten Programme. Mit 📌 heftest du eins an den Startbildschirm.
+- **Dateien:** Laufwerke durchsuchen, aufs iPhone laden (Teilen → „In Dateien sichern“) und vom iPhone hochladen. Lange drücken zum Umbenennen oder Löschen.
+- **Terminal:** PowerShell. Das Verzeichnis bleibt erhalten, Variablen nicht, weil jeder Befehl einzeln läuft. Abbruch nach 120 s.
+- **Bildschirm** (optional): Willst du Programmfenster sehen, installiere RustDesk auf PC und iPhone und trage in *Einstellungen → Bildschirm-Link* den Link ein. Dann erscheint eine Kachel dafür.
+
+## Grenzen
+- Windows-Bestätigungsfenster („Darf diese App Änderungen vornehmen?“) lassen sich aus der Ferne nicht bestätigen.
+- Interaktive Konsolenprogramme, die auf Eingaben warten, funktionieren im Terminal nicht.
+- Nach **Herunterfahren** oder **Energie sparen** ist der PC aus der App nicht mehr erreichbar.
+- Der Agent hält den PC wach, solange er läuft (`keep_awake`).
+
+## Sicherheit
+- Der Agent lauscht nur auf `127.0.0.1`. Von außen kommt man nur über `tailscale serve` heran, also nur mit deinen eigenen Tailscale-Geräten. **Nie `tailscale funnel` verwenden**, das würde ihn öffentlich machen.
+- PIN-Login. Die PIN ist mit PBKDF2 gehasht. Nach 5 Fehlversuchen folgen 5 Minuten Sperre.
+- Sitzungs-Cookie mit HttpOnly, Secure und SameSite=Strict, dazu CSRF-Header und eine strenge Content-Security-Policy.
+- Jede Aktion steht im Protokoll: `%APPDATA%\MyPC\mypc.log`.
+- Optional in `%APPDATA%\MyPC\config.json`: `allowed_tailscale_users` = Liste erlaubter Tailscale-Konten.
+
+## Hilfe
+| Problem | Lösung |
+|---|---|
+| PIN vergessen | `MyPC-Agent.exe --reset-pin` ausführen. Die neue PIN erscheint im Fenster. |
+| „PC nicht erreichbar“ | Tailscale auf dem iPhone an? PC an? Läuft `MyPC-Agent.exe` im Task-Manager? |
+| Port belegt | In `config.json` `"port"` ändern und `tailscale serve --bg <port>` erneut ausführen. |
+| Autostart abschalten | Task-Manager → Autostart-Apps → MyPC deaktivieren |
+
+## Entwicklung
+```
+python agent/mypc_agent.py               # startet lokal auf http://127.0.0.1:8765
+python -m unittest discover -s tests -v  # Tests
+python tools/make_icons.py               # Icons neu erzeugen (Pillow)
+```
+Lokal ohne HTTPS: in der Konfiguration `"secure_cookie": false` setzen.

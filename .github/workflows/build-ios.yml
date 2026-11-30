@@ -9,6 +9,8 @@ on:
 jobs:
   ios:
     runs-on: macos-latest
+    permissions:
+      contents: write   # fuer den Branch "builds"
     steps:
       - uses: actions/checkout@v4
 
@@ -93,3 +95,20 @@ jobs:
         with:
           name: screenshots
           path: shots/
+
+      # Direkt herunterladbar unter github.com/<repo>/tree/builds (ohne ZIP, ohne Login-Artifacts)
+      - name: .ipa und Screenshots im Branch "builds" ablegen
+        if: always()
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p out
+          cp MyPC.ipa out/ 2>/dev/null || true
+          cp -R shots out/screenshots 2>/dev/null || true
+          cd out
+          git init -q -b builds
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add -A
+          git commit -qm "Build ${GITHUB_SHA::7}"
+          git push -qf "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}" builds

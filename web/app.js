@@ -3,6 +3,9 @@
 
 const state = { info: null, apps: [], statusTimer: null, term: null, filesPath: '', filesBody: null };
 const $ = (s) => document.querySelector(s);
+// Laeuft in der iOS-App (WKWebView)? Dann uebernimmt die App Boot-Animation und Downloads.
+const NATIVE = /MyPCApp/.test(navigator.userAgent);
+function toNative(msg) { try { window.webkit.messageHandlers.mypc.postMessage(msg); } catch { /* im Browser */ } }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /* ---------- Helfer ---------- */
@@ -153,6 +156,7 @@ async function form(title, fields, submit = 'Speichern') {
 const SCREENS = ['boot', 'lock', 'offline', 'home'];
 function show(id) {
   for (const s of SCREENS) $('#' + s).classList.toggle('hidden', s !== id);
+  if (NATIVE && id !== 'boot') toNative('ready');
   if (id !== 'home') { stopStatus(); closeView(true); }
 }
 
@@ -163,7 +167,7 @@ async function boot() {
   bootStep('Starte …', 0);
   await sleep(40);
   bootStep('Verbinde mit PC …', 30);
-  const minimum = sleep(1200);
+  const minimum = sleep(NATIVE ? 0 : 1200);
   state.booting = true;
   try {
     // allSettled: erst weiter, wenn beide Antworten da sind (sonst Wettlauf beim 401)
@@ -178,7 +182,7 @@ async function boot() {
     bootStep('System startet …', 75);
     await minimum;
     bootStep('Bereit', 100);
-    await sleep(350);
+    await sleep(NATIVE ? 0 : 350);
     openHome();
   } catch (e) {
     await minimum;
@@ -428,11 +432,11 @@ async function download(it) {
   const blob = await res.blob();
   hideToast();
   const file = new File([blob], it.name, { type: blob.type || 'application/octet-stream' });
-  const canShare = !!(navigator.canShare && navigator.canShare({ files: [file] }));
+  const canShare = !NATIVE && !!(navigator.canShare && navigator.canShare({ files: [file] }));
   // Teilen braucht einen frischen Fingertipp, darum ein eigener Button
   await sheet({
     title: 'Fertig geladen', text: `${it.name} · ${fmtBytes(blob.size)}`,
-    buttons: [{ label: canShare ? 'Teilen / In Dateien sichern' : 'Speichern', value: true, kind: 'primary', action: () => saveFile(file, canShare) }],
+    buttons: [{ label: canShare || NATIVE ? 'Teilen / In Dateien sichern' : 'Speichern', value: true, kind: 'primary', action: () => saveFile(file, canShare) }],
   });
 }
 
@@ -677,6 +681,9 @@ function viewSettings() {
       row('screen', 'Bildschirm-Link', i.remote_view_url || 'Nicht gesetzt (z. B. für RustDesk)', safe(setRemoteUrl)),
       row('logout', 'Alle Geräte abmelden', '', safe(logoutAll)),
       row('logout', 'Abmelden', 'Nur dieses iPhone', safe(async () => { await api('logout', {}); showLock('Abgemeldet'); }))),
+    NATIVE ? h('div', { class: 'group' },
+      row('settings', 'App-Setup (BIOS)', 'PC-Adresse, Boot-Animation', () => toNative('setup')),
+      row('refresh', 'Neu booten', 'Boot-Animation erneut abspielen', () => toNative('reboot'))) : null,
   );
 }
 
@@ -717,6 +724,7 @@ function fitViewport() {
   window.scrollTo(0, 0);
 }
 
+if (NATIVE) document.body.classList.add('native');
 buildKeypad();
 $('#view-back').addEventListener('click', () => closeView());
 $('#retry').addEventListener('click', boot);

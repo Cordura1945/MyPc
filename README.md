@@ -34,6 +34,14 @@ Du tippst auf das MyPC-Icon, siehst eine Boot-Animation und landest auf einem Ha
 2. Die Adresse in **Safari** öffnen und die PIN eingeben.
 3. *Teilen → Zum Home-Bildschirm*. Ab jetzt startet MyPC im Vollbild wie eine App.
 
+### 4b. Alternativ: echte iPhone-App (.ipa)
+`MyPC.ipa` aus GitHub Actions (Workflow „MyPC iOS-App bauen“ → *Artifacts* → `MyPC-ipa`) mit SideStore installieren.
+Beim Start bootet die App wie ein echter PC: BIOS mit Speichertest und echter Verbindungsprüfung, danach das Boot-Logo und dann MyPC.
+- Beim ersten Start: „CMOS checksum error“ → **Setup** öffnet sich → PC-Adresse eintragen → *F10 Speichern*.
+- **[DEL]** im BIOS öffnet das Setup jederzeit. Antippen überspringt die Animation.
+- Im Setup lässt sich die Boot-Animation auf *Voll*, *Kurz* oder *Aus* stellen.
+- In MyPC unter *Einstellungen* gibt es „App-Setup (BIOS)“ und „Neu booten“.
+
 **Mullvad:** iOS erlaubt nur **ein** VPN gleichzeitig. Entweder Mullvad für MyPC kurz aus, oder das *Mullvad-Add-on* in Tailscale nutzen (Mullvad als Exit-Node). Dann läuft beides über Tailscale.
 
 ---

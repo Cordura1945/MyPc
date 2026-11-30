@@ -174,3 +174,7 @@ svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width:
   max-width: 88vw; padding: 10px 16px; border-radius: 14px; background: rgba(30,38,58,.96); font-size: 14px; transition: .2s; z-index: 40; text-align: center; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 .toast.err { background: rgba(130,26,40,.96); }
+
+/* In der iOS-App zeigt die App selbst BIOS und Boot-Logo */
+.native .boot { background: #000; }
+.native .boot > * { visibility: hidden; }

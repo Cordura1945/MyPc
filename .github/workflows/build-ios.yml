@@ -1,0 +1,95 @@
+name: MyPC iOS-App bauen
+
+on:
+  push:
+    branches: [main]
+    paths: ["ios/**", "web/**", ".github/workflows/build-ios.yml"]
+  workflow_dispatch:
+
+jobs:
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode-Projekt erzeugen
+        run: |
+          brew install xcodegen
+          cd ios && xcodegen generate
+
+      - name: .ipa bauen (unsigniert, fuer SideStore)
+        run: |
+          cd ios
+          xcodebuild -project MyPC.xcodeproj -target MyPC -configuration Release -sdk iphoneos build > build-device.log 2>&1 \
+            || { grep -E "error|warning: .*(match|isolat)" build-device.log | head -60; tail -40 build-device.log; exit 1; }
+          echo "Warnungen: $(grep -c 'warning:' build-device.log || true)"
+          mkdir -p Payload
+          cp -R build/Release-iphoneos/MyPC.app Payload/
+          zip -qr ../MyPC.ipa Payload
+          ls -la ../MyPC.ipa
+
+      - name: Fuer den Simulator bauen
+        run: |
+          cd ios
+          xcodebuild -project MyPC.xcodeproj -target MyPC -configuration Debug -sdk iphonesimulator \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO build > build-sim.log 2>&1 \
+            || { grep -E "error" build-sim.log | head -60; tail -40 build-sim.log; exit 1; }
+
+      - name: Boot-Sequenz im Simulator aufnehmen
+        run: |
+          set -x
+          export MYPC_HOME="$RUNNER_TEMP/mypc-home"
+          mkdir -p "$MYPC_HOME" shots
+          python3 -c "
+          import os, sys; sys.path.insert(0, 'agent'); import mypc_agent as m
+          from pathlib import Path
+          c = m.Config(Path(os.environ['MYPC_HOME']) / 'config.json')
+          c.update(pin=m.hash_pin('123456'), secure_cookie=False)
+          "
+          python3 agent/mypc_agent.py --port 8765 --no-autostart > "$RUNNER_TEMP/agent.log" 2>&1 &
+          AGENT=$!
+          sleep 2
+          curl -sf http://localhost:8765/manifest.webmanifest > /dev/null
+
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json, sys
+          d = json.load(sys.stdin)['devices']
+          for k in sorted(d, reverse=True):
+              if 'iOS' in k:
+                  for x in d[k]:
+                      if x['name'].startswith('iPhone'):
+                          print(x['udid']); sys.exit()
+          ")
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" ios/build/Debug-iphonesimulator/MyPC.app
+          APP=com.cordura.mypc
+
+          shoot() { for i in $(seq -w 1 "$2"); do sleep 0.6; xcrun simctl io "$UDID" screenshot "shots/$1_$i.png" >/dev/null 2>&1; done; }
+
+          # 1) Erster Start ohne Adresse: CMOS-Fehler -> Setup
+          xcrun simctl launch "$UDID" $APP
+          shoot a_firststart 10
+          xcrun simctl terminate "$UDID" $APP
+
+          # 2) Start mit erreichbarem PC: BIOS -> Boot-Logo -> PIN
+          xcrun simctl launch "$UDID" $APP -pcURL http://localhost:8765
+          shoot b_boot 14
+          xcrun simctl terminate "$UDID" $APP
+
+          # 3) PC aus: Kein Boot-Geraet
+          kill $AGENT
+          xcrun simctl launch "$UDID" $APP -pcURL http://localhost:8765
+          shoot c_offline 9
+          ls shots | wc -l
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MyPC-ipa
+          path: MyPC.ipa
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: shots/

@@ -24,6 +24,25 @@ jobs:
           python -m pip install pyinstaller pillow
           pyinstaller --onefile --noconsole --name MyPC-Agent --icon web/icons/icon-512.png --add-data "web;web" agent/mypc_agent.py
 
+      - name: Rauchtest der fertigen .exe
+        shell: pwsh
+        run: |
+          $env:MYPC_HOME = "$env:RUNNER_TEMP\mypc-home"
+          $p = Start-Process dist\MyPC-Agent.exe -ArgumentList '--port','8799','--no-autostart' -PassThru
+          Start-Sleep 8
+          $html = (Invoke-WebRequest http://127.0.0.1:8799/ -UseBasicParsing).Content
+          if ($html -notmatch 'MyPC') { throw 'Startseite fehlt in der .exe' }
+          $js = Invoke-WebRequest http://127.0.0.1:8799/app.js -UseBasicParsing
+          if ($js.Headers['Content-Type'] -notlike 'text/javascript*') { throw 'app.js hat falschen Typ' }
+          try {
+            Invoke-WebRequest http://127.0.0.1:8799/api/info -Headers @{ 'X-MyPC' = '1' } -UseBasicParsing | Out-Null
+            throw 'API ohne Login erreichbar'
+          } catch {
+            if ($_.Exception.Response.StatusCode.value__ -ne 401) { throw }
+          }
+          Stop-Process -Id $p.Id -Force
+          Write-Host 'Rauchtest OK'
+
       - uses: actions/upload-artifact@v4
         with:
           name: MyPC-Agent

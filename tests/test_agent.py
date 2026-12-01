@@ -329,6 +329,15 @@ class AgentTest(unittest.TestCase):
             self.assertEqual(Image.open(io.BytesIO(body)).format, "JPEG")
 
     @unittest.skipUnless(os.name == "nt", "nur Windows")
+    def test_windows_hidden_files_not_listed(self):
+        import ctypes
+        f = self.files / "versteckt.ini"
+        f.write_text("x")
+        ctypes.windll.kernel32.SetFileAttributesW(str(f), 0x2 | 0x4)  # versteckt + System
+        st, d = self.api("GET", "/api/files/list?path=" + str(self.files))
+        self.assertNotIn("versteckt.ini", [i["name"] for i in d["items"]])
+
+    @unittest.skipUnless(os.name == "nt", "nur Windows")
     def test_windows_recycle_bin(self):
         f = self.files / "weg.txt"
         f.write_text("x")

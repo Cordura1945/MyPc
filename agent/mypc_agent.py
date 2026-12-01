@@ -1399,6 +1399,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     try:
                         is_dir = e.is_dir()
                         st = e.stat()
+                        # wie der Explorer: versteckte und Systemdateien (z. B. desktop.ini) ausblenden
+                        if IS_WIN and getattr(st, "st_file_attributes", 0) & 0x6:
+                            continue
                         items.append({"name": e.name, "path": e.path, "dir": is_dir,
                                       "size": None if is_dir else st.st_size, "mtime": int(st.st_mtime)})
                     except OSError:

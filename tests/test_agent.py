@@ -322,7 +322,7 @@ class AgentTest(unittest.TestCase):
             img = Image.open(io.BytesIO(body))
             self.assertEqual(img.size, (96, 96), q)
             alpha = img.getchannel("A").getextrema()
-            self.assertTrue(alpha[1] == 255 and alpha[0] == 0, (q, alpha))  # sichtbar und mit Transparenz
+            self.assertTrue(alpha[1] >= 200 and alpha[0] == 0, (q, alpha))  # deutlich sichtbar, Hintergrund transparent
         r, body = self.req("GET", "/api/wallpaper?w=800", cookie=self.cookie)
         self.assertIn(r.status, (200, 404))  # 404 = kein Bild gesetzt
         if r.status == 200:

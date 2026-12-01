@@ -1,0 +1,44 @@
+name: Diagnose Desktop
+on:
+  push:
+    branches: [diag-desktop]
+jobs:
+  diag:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Sitzung und Bildschirm pruefen
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory out | Out-Null
+          function Shot($name) {
+            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            try { $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); "ok $($b.Width)x$($b.Height)" } catch { "Screenshot-Fehler: $_" }
+            $bmp.Save("out\$name.png")
+          }
+          $info = @()
+          $info += "OS: " + (Get-CimInstance Win32_OperatingSystem).Caption
+          $info += "User: " + (whoami)
+          $info += "Session des Jobs: " + (Get-Process -Id $PID).SessionId
+          $info += "UserInteractive: " + [Environment]::UserInteractive
+          $info += "explorer.exe: " + ((Get-Process explorer -ErrorAction SilentlyContinue | ForEach-Object { "PID $($_.Id) Session $($_.SessionId)" }) -join ', ')
+          $info += "query user: " + ((query user 2>&1) -join ' | ')
+          $info += "UAC EnableLUA: " + (Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System).EnableLUA
+          $info += "Shot1: " + (Shot "1_desktop")
+          Start-Process notepad.exe
+          Start-Sleep 3
+          $info += "Notepad-Fenster: " + ((Get-Process notepad | ForEach-Object { "Session $($_.SessionId) Titel '$($_.MainWindowTitle)'" }) -join ', ')
+          $info += "Shot2: " + (Shot "2_mit_editor")
+          $info | Set-Content out\info.txt
+          $info
+      - name: Ergebnis ablegen
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          cd out && git init -q -b diag-results && git config user.name gha && git config user.email gha@users.noreply.github.com
+          git add -A && git commit -qm diag && git push -qf "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}" diag-results

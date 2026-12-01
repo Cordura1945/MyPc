@@ -1,5 +1,6 @@
 """Tests fuer den MyPC-Agent. Laufen unter Linux und Windows (GitHub Actions)."""
 import http.client
+import io
 import json
 import os
 import shutil
@@ -228,6 +229,109 @@ class AgentTest(unittest.TestCase):
         self.api("POST", "/api/apps/remove", {"id": aid})
         self.assertFalse(any(a["id"] == aid for a in self.api("GET", "/api/apps")[1]["apps"]))
         self.assertEqual(self.api("POST", "/api/apps/launch", {"id": "gibtsnicht"})[0], 404)
+
+    # --- Datei auf dem PC oeffnen ------------------------------------------
+    def test_files_open_outside_blocked(self):
+        st, _ = self.api("POST", "/api/files/open", {"path": str(self.outside / "secret.txt")})
+        self.assertEqual(st, 403)
+
+    # --- Bildschirm (mit Ersatz-Bildschirm, laeuft ueberall) ---------------
+    def test_screen_frame_and_input_stub(self):
+        from PIL import Image
+        scr = self.app.screen
+        saved = (scr.grab, scr.cursor, scr.send)
+        color, sent = ["red"], []
+        scr.grab = lambda: Image.new("RGB", (1600, 900), color[0])
+        scr.cursor = lambda: (800, 450)
+        scr.send = sent.extend
+        try:
+            st, d = self.api("GET", "/api/info")
+            self.assertTrue(d["screen"])
+            r, body = self.req("GET", "/api/screen/frame?w=800&q=50", cookie=self.cookie)
+            self.assertEqual(r.status, 200)
+            self.assertEqual(r.getheader("Content-Type"), "image/jpeg")
+            self.assertEqual(r.getheader("X-Screen"), "1600x900")
+            self.assertEqual(r.getheader("X-Cursor"), "800,450")
+            self.assertEqual(Image.open(io.BytesIO(body)).size, (800, 450))
+            fid = r.getheader("X-Frame-Id")
+            # unveraendert -> 204 ohne Bild
+            r, body = self.req("GET", "/api/screen/frame?w=800&q=50", cookie=self.cookie, headers={"X-Since": fid})
+            self.assertEqual((r.status, body), (204, b""))
+            color[0] = "blue"
+            r, _ = self.req("GET", "/api/screen/frame?w=800&q=50", cookie=self.cookie, headers={"X-Since": fid})
+            self.assertEqual(r.status, 200)
+            # Eingaben werden geprueft und bereinigt weitergegeben
+            st, _ = self.api("POST", "/api/screen/input", {"events": [
+                {"t": "click", "x": 0.5, "y": 2, "b": "left"},
+                {"t": "key", "k": "C", "mods": ["ctrl", "ctrl"]},
+                {"t": "scroll", "x": 0.1, "y": 0.1, "dy": -3},
+                {"t": "text", "s": "Hallo äöü"}]})
+            self.assertEqual(st, 200)
+            self.assertEqual(sent[0], {"t": "click", "x": 0.5, "y": 1.0, "b": "left", "n": 1})
+            self.assertEqual(sent[1], {"t": "key", "k": "c", "mods": ["ctrl"]})
+            for bad in ({"t": "key", "k": "rm -rf"}, {"t": "bogus"}, {"t": "key", "k": "a", "mods": ["root"]},
+                        {"t": "click", "x": "a", "y": 0}, {"t": "scroll", "x": 0, "y": 0, "dy": 999}):
+                self.assertEqual(self.api("POST", "/api/screen/input", {"events": [bad]})[0], 400, bad)
+            self.assertEqual(self.api("POST", "/api/screen/input", {"events": []})[0], 400)
+            r, _ = self.req("GET", "/api/screen/frame", headers={"X-MyPC": "1"})
+            self.assertEqual(r.status, 401)  # ohne Login kein Bild
+        finally:
+            scr.grab, scr.cursor, scr.send = saved
+
+    # --- Bildschirm echt (nur Windows mit Desktop, z. B. GitHub Actions) ---
+    @unittest.skipUnless(os.name == "nt", "nur Windows")
+    def test_windows_screen_and_mouse(self):
+        import ctypes
+        from ctypes import wintypes
+        from PIL import Image
+        r, body = self.req("GET", "/api/screen/frame?w=640&q=50", cookie=self.cookie)
+        self.assertEqual(r.status, 200, body[:200])
+        self.assertEqual(Image.open(io.BytesIO(body)).width, 640)
+        sw, sh = (int(v) for v in r.getheader("X-Screen").split("x"))
+        st, _ = self.api("POST", "/api/screen/input", {"events": [{"t": "move", "x": 0.25, "y": 0.5}]})
+        self.assertEqual(st, 200)
+        pt = wintypes.POINT()
+        ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
+        self.assertAlmostEqual(pt.x, 0.25 * sw, delta=3)
+        self.assertAlmostEqual(pt.y, 0.5 * sh, delta=3)
+
+    @unittest.skipUnless(os.name == "nt", "nur Windows")
+    def test_windows_typing_into_notepad(self):
+        import ctypes
+        import subprocess
+        import time
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        proc = subprocess.Popen(["notepad.exe"])
+        try:
+            hwnd = 0
+            for _ in range(50):
+                hwnd = user32.FindWindowW("Notepad", None)
+                if hwnd:
+                    break
+                time.sleep(0.2)
+            self.assertTrue(hwnd, "Editor-Fenster nicht gefunden")
+            time.sleep(1)
+            rect = wintypes.RECT()
+            user32.GetWindowRect(hwnd, ctypes.byref(rect))
+            sw, sh = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+            cx, cy = (rect.left + rect.right) / 2 / sw, (rect.top + rect.bottom) / 2 / sh
+            text = "MyPC äöü 123"
+            clip = ""
+            for _ in range(2):  # ein Wiederholungsversuch, falls der Fokus zu spaet kommt
+                self.api("POST", "/api/screen/input", {"events": [{"t": "click", "x": cx, "y": cy}]})
+                time.sleep(0.6)
+                st, _ = self.api("POST", "/api/screen/input", {"events": [
+                    {"t": "key", "k": "a", "mods": ["ctrl"]}, {"t": "text", "s": text},
+                    {"t": "key", "k": "a", "mods": ["ctrl"]}, {"t": "key", "k": "c", "mods": ["ctrl"]}]})
+                self.assertEqual(st, 200)
+                time.sleep(1)
+                clip = m.run_capture(m.ps_argv("Get-Clipboard"), 20)[0].strip()
+                if clip == text:
+                    break
+            self.assertEqual(clip, text)
+        finally:
+            subprocess.run(["taskkill", "/IM", "notepad.exe", "/F"], capture_output=True)
 
     # --- Statische Dateien ---------------------------------------------
     def test_static(self):

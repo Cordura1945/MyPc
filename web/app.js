@@ -52,6 +52,12 @@ const P = {
   logout: '<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l-5-5 5-5M5 12h11"/>',
   backspace: '<path d="M21 5H9l-6 7 6 7h12z"/><path d="m12 9 6 6M18 9l-6 6"/>',
   check: '<path d="m5 12 5 5 9-10"/>',
+  hand: '<path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V12M11 11V4.5a1.5 1.5 0 0 1 3 0V12M14 11.5V6a1.5 1.5 0 0 1 3 0v7.5a6.5 6.5 0 0 1-6.5 6.5h-.6a6 6 0 0 1-4.6-2.2L3.6 15a1.5 1.5 0 0 1 2.3-1.9L8 15"/>',
+  keyboard: '<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/>',
+  command: '<path d="M9 6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3z"/>',
+  gauge: '<path d="M4 18a8 8 0 1 1 16 0"/><path d="m12 18 4-6"/>',
+  close: '<path d="M6 6l12 12M18 6 6 18"/>',
+  open: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
 };
 const svg = (n) => `<svg viewBox="0 0 24 24">${P[n] || ''}</svg>`;
 
@@ -248,7 +254,7 @@ const SYS = {
   power: { label: 'Energie', icon: 'power', color: 'c-red', open: () => viewPower() },
   tasks: { label: 'Task-Manager', icon: 'tasks', color: 'c-green', open: () => viewTasks() },
   actions: { label: 'Aktionen', icon: 'actions', color: 'c-orange', open: () => viewActions() },
-  screen: { label: 'Bildschirm', icon: 'screen', color: 'c-cyan', open: () => { location.href = state.info.remote_view_url; } },
+  screen: { label: 'Bildschirm', icon: 'screen', color: 'c-cyan', open: () => viewScreen() },
   settings: { label: 'Einstellungen', icon: 'settings', color: 'c-gray', open: () => viewSettings() },
 };
 
@@ -294,7 +300,7 @@ function renderHome() {
   const i = state.info;
   $('#home-name').textContent = i.name;
   $('#home-os').textContent = i.os;
-  const keys = ['tasks', 'actions', ...(i.remote_view_url ? ['screen'] : []), 'settings'];
+  const keys = ['screen', 'tasks', 'actions', 'settings'];
   $('#home-grid').replaceChildren(...keys.map(sysTile), ...state.apps.map(appTile));
   $('#dock').replaceChildren(...['files', 'terminal', 'apps', 'power'].map(sysTile));
 }
@@ -316,7 +322,12 @@ function stopStatus() { clearInterval(state.statusTimer); state.statusTimer = nu
 
 /* ---------- Unterseiten ---------- */
 
+function runViewCleanup() {
+  if (state.viewCleanup) { const f = state.viewCleanup; state.viewCleanup = null; f(); }
+}
+
 function openView(title, { action, cls } = {}) {
+  runViewCleanup();
   stopStatus();
   const v = $('#view');
   v.classList.remove('hidden');
@@ -334,6 +345,7 @@ function openView(title, { action, cls } = {}) {
 function closeView(instant) {
   const v = $('#view');
   if (v.classList.contains('hidden')) return;
+  runViewCleanup();
   v.classList.remove('in');
   if (instant) { v.classList.add('hidden'); return; }
   setTimeout(() => v.classList.add('hidden'), 260);
@@ -402,11 +414,17 @@ async function loadFiles(path) {
 }
 
 const itemMenu = safe(async (it) => {
-  const buttons = [];
-  if (!it.dir) buttons.push({ label: 'Aufs iPhone laden', value: 'dl', kind: 'primary' });
+  const buttons = [{ label: 'Auf dem PC öffnen', value: 'open', kind: it.dir ? 'primary' : '' }];
+  if (!it.dir) buttons.unshift({ label: 'Aufs iPhone laden', value: 'dl', kind: 'primary' });
   buttons.push({ label: 'Umbenennen', value: 'ren' }, { label: 'Löschen', value: 'del', kind: 'danger' });
   const v = await sheet({ title: it.name, text: it.dir ? 'Ordner' : fmtBytes(it.size), buttons });
   if (v === 'dl') return download(it);
+  if (v === 'open') {
+    await api('files/open', { path: it.path });
+    toast('Auf dem PC geöffnet');
+    if (state.info.screen) { await sleep(700); viewScreen(); }
+    return;
+  }
   if (v === 'ren') {
     const f = await form('Umbenennen', [{ name: 'name', label: 'Neuer Name', value: it.name }]);
     if (f && f.name && f.name !== it.name) { await api('files/rename', { path: it.path, name: f.name }); loadFiles(state.filesPath); }
@@ -668,6 +686,299 @@ function viewPower() {
   }, h('span', { html: svg(p.icon) }), p.label))));
 }
 
+
+/* ---------- Bildschirm live ---------- */
+
+const SCR_KEYS = [['Esc', 'esc'], ['Tab', 'tab'], ['Win', 'win'], ['Entf', 'delete'], ['⌫', 'backspace'], ['⏎', 'enter'],
+  ['←', 'left'], ['↑', 'up'], ['↓', 'down'], ['→', 'right'], ['Pos1', 'home'], ['Ende', 'end'], ['Bild↑', 'pageup'], ['Bild↓', 'pagedown'], ['F5', 'f5']];
+const SCR_COMBOS = [['Strg+C', 'c', ['ctrl']], ['Strg+V', 'v', ['ctrl']], ['Strg+X', 'x', ['ctrl']], ['Strg+Z', 'z', ['ctrl']],
+  ['Strg+A', 'a', ['ctrl']], ['Strg+S', 's', ['ctrl']], ['Alt+Tab', 'tab', ['alt']], ['Alt+F4', 'f4', ['alt']],
+  ['Win+D', 'd', ['win']], ['Win+E', 'e', ['win']], ['Task-Manager', 'esc', ['ctrl', 'shift']]];
+const SCR_MODS = [['Strg', 'ctrl'], ['Alt', 'alt'], ['Shift', 'shift'], ['Win', 'win']];
+const CURSOR_SVG = '<svg viewBox="0 0 16 24" class="cur"><path d="M1 1v19l5-5 3.5 7 3-1.5-3.5-7H16z"/></svg>';
+
+function viewScreen() {
+  if (!state.info.screen) {
+    openView('Bildschirm').append(empty('Die Bildschirmansicht gibt es nur unter Windows mit MyPC-Agent ab Version 1.1.'));
+    return;
+  }
+  const s = { active: true, sw: 0, sh: 0, z: 1, px: 0, py: 0, base: 1, ww: 0, wh: 0, frameId: '', hand: false,
+    saver: false, mods: new Set(), queue: [], sending: false, url: null, frames: 0, fpsAt: Date.now(), lastErr: 0 };
+
+  const img = h('img', { class: 'scr-img', alt: '' });
+  const cursor = h('div', { class: 'scr-cursor hidden', html: CURSOR_SVG });
+  const stage = h('div', { class: 'scr-stage' }, img, cursor);
+  const status = h('div', { class: 'scr-status' }, 'Verbinde …');
+  const wrap = h('div', { class: 'scr-wrap' }, stage, status);
+  const kbd = h('input', { class: 'scr-kbd', autocapitalize: 'off', autocorrect: 'off', autocomplete: 'off', spellcheck: 'false', enterkeyhint: 'send', 'aria-label': 'Tastatur' });
+  const modBtns = new Map();
+  const keysPanel = h('div', { class: 'scr-keys hidden' },
+    h('div', { class: 'scr-row' }, SCR_MODS.map(([label, m]) => {
+      const b = h('button', { class: 'kbtn', type: 'button', onclick: () => { s.mods.has(m) ? s.mods.delete(m) : s.mods.add(m); syncMods(); } }, label);
+      modBtns.set(m, b);
+      return b;
+    })),
+    h('div', { class: 'scr-row' }, SCR_KEYS.map(([label, k]) => h('button', { class: 'kbtn', type: 'button', onclick: () => pressKey(k) }, label))),
+    h('div', { class: 'scr-row' }, SCR_COMBOS.map(([label, k, mods]) => h('button', { class: 'kbtn', type: 'button', onclick: () => sendInput({ t: 'key', k, mods }) }, label))));
+
+  const tool = (icon, label, onclick) => h('button', { class: 'scr-btn', type: 'button', onclick, html: svg(icon) + `<span>${label}</span>` });
+  const handBtn = tool('hand', 'Verschieben', () => { s.hand = !s.hand; handBtn.classList.toggle('on', s.hand); });
+  const keysBtn = tool('command', 'Tasten', () => { keysPanel.classList.toggle('hidden'); keysBtn.classList.toggle('on', !keysPanel.classList.contains('hidden')); setTimeout(layout, 50); });
+  const qualBtn = tool('gauge', 'Auto', () => { s.saver = !s.saver; qualBtn.querySelector('span').textContent = s.saver ? 'Sparsam' : 'Auto'; qualBtn.classList.toggle('on', s.saver); s.frameId = ''; });
+  const bar = h('div', { class: 'scr-bar' },
+    tool('close', 'Schließen', () => closeView()),
+    tool('keyboard', 'Tastatur', () => { kbd.value = ' '; kbd.focus(); }),
+    keysBtn, handBtn, qualBtn);
+  bar.firstChild.classList.add('scr-close');
+
+  const body = openView('Bildschirm', { cls: 'scr' });
+  body.append(wrap, keysPanel, bar, kbd);
+  document.body.classList.add('screen-on');
+  toNative('orient:all');
+
+  /* Darstellung: Bild einpassen, zoomen, verschieben */
+  function layout() {
+    const r = wrap.getBoundingClientRect();
+    s.ww = r.width;
+    s.wh = r.height;
+    if (!s.sw) return;
+    s.base = Math.min(s.ww / s.sw, s.wh / s.sh);
+    img.style.width = s.sw * s.base + 'px';
+    img.style.height = s.sh * s.base + 'px';
+    clampPan();
+    apply();
+  }
+  function clampPan() {
+    const w = s.sw * s.base * s.z, hh = s.sh * s.base * s.z;
+    s.px = w <= s.ww ? (s.ww - w) / 2 : Math.min(0, Math.max(s.ww - w, s.px));
+    s.py = hh <= s.wh ? (s.wh - hh) / 2 : Math.min(0, Math.max(s.wh - hh, s.py));
+  }
+  function apply() {
+    stage.style.transform = `translate(${s.px}px, ${s.py}px) scale(${s.z})`;
+    cursor.style.setProperty('--iz', 1 / s.z);
+  }
+  function toScreen(cx, cy) {
+    const r = wrap.getBoundingClientRect();
+    const x = (cx - r.left - s.px) / (s.sw * s.base * s.z);
+    const y = (cy - r.top - s.py) / (s.sh * s.base * s.z);
+    return { x: Math.min(1, Math.max(0, x)), y: Math.min(1, Math.max(0, y)) };
+  }
+  function showCursor(hdr) {
+    const m = /^(-?\d+),(-?\d+)$/.exec(hdr || '');
+    if (!m || !s.sw) return cursor.classList.add('hidden');
+    const x = +m[1], y = +m[2];
+    if (x < 0 || y < 0 || x > s.sw || y > s.sh) return cursor.classList.add('hidden');
+    cursor.classList.remove('hidden');
+    cursor.style.left = (x / s.sw) * s.sw * s.base + 'px';
+    cursor.style.top = (y / s.sh) * s.sh * s.base + 'px';
+  }
+
+  /* Bilder holen: immer erst das naechste, wenn das vorige da ist */
+  async function loop() {
+    while (s.active) {
+      if (document.hidden) { await sleep(500); continue; }
+      const want = Math.round(Math.max(s.ww, 320) * (window.devicePixelRatio || 2) * Math.min(s.z, 2.5));
+      const w = Math.min(s.saver ? 1100 : 1920, want);
+      const q = s.saver ? 35 : 60;
+      try {
+        const res = await fetch(`/api/screen/frame?w=${w}&q=${q}`, { headers: { 'X-MyPC': '1', 'X-Since': s.frameId } });
+        if (!s.active) return;
+        if (res.status === 401) { showLock('Bitte neu anmelden'); return; }
+        if (res.status !== 200 && res.status !== 204) {
+          const err = (await res.json().catch(() => ({}))).error || 'Fehler ' + res.status;
+          status.textContent = err;
+          status.classList.remove('hidden');
+          await sleep(1500);
+          continue;
+        }
+        const size = /^(\d+)x(\d+)$/.exec(res.headers.get('X-Screen') || '');
+        if (size && (+size[1] !== s.sw || +size[2] !== s.sh)) { s.sw = +size[1]; s.sh = +size[2]; layout(); }
+        if (res.status === 200) {
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          img.src = url;
+          try { await img.decode(); } catch { /* naechstes Bild */ }
+          if (s.url) URL.revokeObjectURL(s.url);
+          s.url = url;
+          s.frameId = res.headers.get('X-Frame-Id') || '';
+          s.frames++;
+        } else {
+          await sleep(120);
+        }
+        showCursor(res.headers.get('X-Cursor'));
+        const now = Date.now();
+        if (now - s.fpsAt > 1000) {
+          status.textContent = `${Math.round((s.frames * 1000) / (now - s.fpsAt))} fps`;
+          status.classList.toggle('hidden', !s.frames);
+          s.frames = 0;
+          s.fpsAt = now;
+        }
+      } catch {
+        status.textContent = 'Verbindung unterbrochen …';
+        status.classList.remove('hidden');
+        await sleep(1000);
+      }
+    }
+  }
+
+  /* Eingaben der Reihe nach senden; Mausbewegungen werden zusammengefasst */
+  function sendInput(ev) {
+    const last = s.queue[s.queue.length - 1];
+    if (ev.t === 'move' && last && last.t === 'move') s.queue[s.queue.length - 1] = ev;
+    else s.queue.push(ev);
+    pump();
+  }
+  async function pump() {
+    if (s.sending) return;
+    s.sending = true;
+    while (s.queue.length && s.active) {
+      const events = s.queue.splice(0, s.queue.length);
+      try {
+        await api('screen/input', { events });
+      } catch (e) {
+        s.queue.length = 0;
+        if (e.status !== 401 && Date.now() - s.lastErr > 3000) { s.lastErr = Date.now(); toast(e.message, true); }
+      }
+    }
+    s.sending = false;
+  }
+  function syncMods() { for (const [m, b] of modBtns) b.classList.toggle('on', s.mods.has(m)); }
+  function pressKey(k) {
+    sendInput({ t: 'key', k, mods: [...s.mods] });
+    s.mods.clear();
+    syncMods();
+  }
+  function typeText(text) {
+    if (!text) return;
+    if (s.mods.size && text.length === 1) return pressKey(text.toLowerCase());
+    sendInput({ t: 'text', s: text });
+  }
+
+  /* Tastatur: Text direkt weitergeben, Eingabefeld bleibt unveraendert */
+  kbd.addEventListener('beforeinput', (e) => {
+    e.preventDefault();
+    if (e.inputType === 'insertText' || e.inputType === 'insertReplacementText' || e.inputType === 'insertFromPaste') typeText(e.data || (e.dataTransfer && e.dataTransfer.getData('text')) || '');
+    else if (e.inputType === 'deleteContentBackward') pressKey('backspace');
+    else if (e.inputType === 'deleteContentForward') pressKey('delete');
+    else if (e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph') pressKey('enter');
+  });
+  kbd.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); pressKey('enter'); }
+  });
+
+  /* Gesten */
+  const pts = new Map();
+  let g = null;
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+
+  wrap.addEventListener('pointerdown', (e) => {
+    if (!s.sw) return;
+    wrap.setPointerCapture(e.pointerId);
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.size === 1) {
+      g = { kind: 'one', sx: e.clientX, sy: e.clientY, lx: e.clientX, ly: e.clientY, moved: false, dragging: false, long: false, px0: s.px, py0: s.py };
+      g.timer = setTimeout(() => {
+        if (g && g.kind === 'one' && !g.moved) {
+          g.long = true;
+          sendInput({ t: 'click', b: 'right', ...toScreen(g.sx, g.sy) });
+          if (navigator.vibrate) navigator.vibrate(15);
+        }
+      }, 550);
+    } else if (pts.size === 2) {
+      if (g && g.timer) clearTimeout(g.timer);
+      if (g && g.dragging) sendInput({ t: 'up', b: 'left', ...toScreen(g.lx, g.ly) });
+      const [a, b] = [...pts.values()];
+      const m = mid(a, b);
+      g = { kind: 'two', d0: dist(a, b), m0: m, my: m.y, z0: s.z, px0: s.px, py0: s.py, mode: null, acc: 0 };
+    } else {
+      g = { kind: 'none' };
+    }
+  });
+
+  wrap.addEventListener('pointermove', (e) => {
+    if (!pts.has(e.pointerId) || !g) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (g.kind === 'one') {
+      const dx = e.clientX - g.sx, dy = e.clientY - g.sy;
+      if (!g.moved && Math.hypot(dx, dy) > 8) {
+        g.moved = true;
+        clearTimeout(g.timer);
+        if (!s.hand && !g.long) {
+          g.dragging = true;
+          sendInput({ t: 'down', b: 'left', ...toScreen(g.sx, g.sy) });
+        }
+      }
+      if (!g.moved) return;
+      g.lx = e.clientX;
+      g.ly = e.clientY;
+      if (s.hand) {
+        s.px = g.px0 + dx;
+        s.py = g.py0 + dy;
+        clampPan();
+        apply();
+      } else if (g.dragging) {
+        sendInput({ t: 'move', ...toScreen(e.clientX, e.clientY) });
+      }
+    } else if (g.kind === 'two' && pts.size === 2) {
+      const [a, b] = [...pts.values()];
+      const d = dist(a, b), m = mid(a, b);
+      if (!g.mode) {
+        if (Math.abs(d / g.d0 - 1) > 0.12) g.mode = 'zoom';
+        else if (Math.abs(m.y - g.m0.y) > 10) g.mode = 'scroll';
+      }
+      if (g.mode === 'zoom') {
+        const r = wrap.getBoundingClientRect();
+        const ax = (g.m0.x - r.left - g.px0) / g.z0, ay = (g.m0.y - r.top - g.py0) / g.z0;
+        s.z = Math.min(5, Math.max(1, (g.z0 * d) / g.d0));
+        s.px = m.x - r.left - ax * s.z;
+        s.py = m.y - r.top - ay * s.z;
+        clampPan();
+        apply();
+      } else if (g.mode === 'scroll') {
+        g.acc += m.y - g.my;
+        g.my = m.y;
+        while (Math.abs(g.acc) >= 28) {
+          const step = g.acc > 0 ? 1 : -1;
+          g.acc -= step * 28;
+          sendInput({ t: 'scroll', dy: step, ...toScreen(m.x, m.y) });
+        }
+      }
+    }
+  });
+
+  const pointerEnd = (e) => {
+    if (!pts.has(e.pointerId)) return;
+    pts.delete(e.pointerId);
+    if (g && g.kind === 'one' && pts.size === 0) {
+      clearTimeout(g.timer);
+      if (g.dragging) sendInput({ t: 'up', b: 'left', ...toScreen(g.lx, g.ly) });
+      else if (!g.moved && !g.long && e.type === 'pointerup') sendInput({ t: 'click', b: 'left', ...toScreen(g.sx, g.sy) });
+    }
+    if (pts.size === 0) g = null;
+    else if (g && g.kind === 'two') g = { kind: 'none' };  // restlicher Finger bis zum Loslassen ignorieren
+  };
+  wrap.addEventListener('pointerup', pointerEnd);
+  wrap.addEventListener('pointercancel', pointerEnd);
+  wrap.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  const onResize = () => setTimeout(layout, 60);
+  window.addEventListener('resize', onResize);
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', onResize);
+
+  state.viewCleanup = () => {
+    s.active = false;
+    if (s.url) URL.revokeObjectURL(s.url);
+    window.removeEventListener('resize', onResize);
+    if (window.visualViewport) window.visualViewport.removeEventListener('resize', onResize);
+    document.body.classList.remove('screen-on');
+    kbd.blur();
+    toNative('orient:portrait');
+  };
+  requestAnimationFrame(layout);
+  loop();
+}
+
 /* Einstellungen */
 const kv = (k, v) => h('div', { class: 'kv' }, h('span', { class: 'muted' }, k), h('span', {}, v));
 
@@ -678,7 +989,6 @@ function viewSettings() {
     h('div', { class: 'card' }, kv('PC', i.name), kv('System', i.os), kv('MyPC-Agent', 'v' + i.version)),
     h('div', { class: 'group' },
       row('lock', 'PIN ändern', 'Meldet alle anderen Geräte ab', safe(changePin)),
-      row('screen', 'Bildschirm-Link', i.remote_view_url || 'Nicht gesetzt (z. B. für RustDesk)', safe(setRemoteUrl)),
       row('logout', 'Alle Geräte abmelden', '', safe(logoutAll)),
       row('logout', 'Abmelden', 'Nur dieses iPhone', safe(async () => { await api('logout', {}); showLock('Abgemeldet'); }))),
     NATIVE ? h('div', { class: 'group' },
@@ -698,15 +1008,6 @@ async function changePin() {
   if (f.new !== f.rep) return toast('Die neuen PINs stimmen nicht überein', true);
   await api('settings/pin', { old: f.old, new: f.new });
   toast('PIN geändert');
-}
-
-async function setRemoteUrl() {
-  const f = await form('Bildschirm-Link', [{ name: 'url', label: 'Link zur Fernansicht-App', value: state.info.remote_view_url, type: 'url' }]);
-  if (!f) return;
-  await api('settings', { remote_view_url: f.url });
-  state.info.remote_view_url = f.url.trim();
-  toast('Gespeichert');
-  viewSettings();
 }
 
 async function logoutAll() {

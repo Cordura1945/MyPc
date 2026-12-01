@@ -11,6 +11,7 @@ import base64
 import hashlib
 import hmac
 import http.server
+import io
 import json
 import logging
 import logging.handlers
@@ -22,14 +23,21 @@ import shlex
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import threading
 import time
 import urllib.parse
+import zlib
 from pathlib import Path
 
-VERSION = "1.0.0"
+try:  # Bildschirmansicht (in der .exe enthalten; ohne Pillow ist sie nur abgeschaltet)
+    from PIL import Image, ImageGrab
+except ImportError:  # pragma: no cover
+    Image = ImageGrab = None
+
+VERSION = "1.1.0"
 IS_WIN = os.name == "nt"
 DEFAULT_PORT = 8765
 JSON_LIMIT = 1_000_000
@@ -498,6 +506,226 @@ POWER_WIN = {
 # HTTP
 # --------------------------------------------------------------------------
 
+# --------------------------------------------------------------------------
+# Bildschirm: aufnehmen, Maus und Tastatur (Windows)
+# --------------------------------------------------------------------------
+
+KEYS = {
+    "enter": 0x0D, "esc": 0x1B, "tab": 0x09, "backspace": 0x08, "delete": 0x2E, "space": 0x20,
+    "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, "home": 0x24, "end": 0x23,
+    "pageup": 0x21, "pagedown": 0x22, "insert": 0x2D, "win": 0x5B,
+    "ctrl": 0x11, "alt": 0x12, "shift": 0x10,
+    **{f"f{i}": 0x6F + i for i in range(1, 13)},
+}
+EXTENDED_KEYS = {0x2E, 0x25, 0x26, 0x27, 0x28, 0x24, 0x23, 0x21, 0x22, 0x2D, 0x5B}
+MODIFIERS = ("ctrl", "alt", "shift", "win")
+POINTER_EVENTS = ("move", "down", "up", "click", "scroll")
+
+
+def check_event(ev) -> dict:
+    """Prueft ein Eingabe-Ereignis aus der App und gibt eine bereinigte Kopie zurueck."""
+    if not isinstance(ev, dict):
+        raise ApiError(400, "Ungueltiges Ereignis")
+    t = ev.get("t")
+    out = {"t": t}
+    if t in POINTER_EVENTS:
+        try:
+            out["x"] = min(1.0, max(0.0, float(ev["x"])))
+            out["y"] = min(1.0, max(0.0, float(ev["y"])))
+        except (KeyError, TypeError, ValueError):
+            raise ApiError(400, "Position fehlt")
+    if t in ("down", "up", "click"):
+        b = ev.get("b", "left")
+        if b not in ("left", "right"):
+            raise ApiError(400, "Unbekannte Maustaste")
+        out["b"] = b
+    if t == "click":
+        out["n"] = 2 if ev.get("n") == 2 else 1
+    elif t == "scroll":
+        dy = ev.get("dy", 0)
+        if not isinstance(dy, int) or abs(dy) > 20:
+            raise ApiError(400, "Ungueltiger Scrollwert")
+        out["dy"] = dy
+    elif t == "text":
+        text = ev.get("s")
+        if not isinstance(text, str) or not text or len(text) > 2000:
+            raise ApiError(400, "Text fehlt")
+        out["s"] = text
+    elif t == "key":
+        k = str(ev.get("k", "")).lower()
+        if k not in KEYS and not (len(k) == 1 and k.isprintable()):
+            raise ApiError(400, "Unbekannte Taste")
+        mods = ev.get("mods") or []
+        if not isinstance(mods, list) or any(m not in MODIFIERS for m in mods):
+            raise ApiError(400, "Unbekannte Zusatztaste")
+        out["k"] = k
+        out["mods"] = list(dict.fromkeys(mods))
+    elif t not in ("move", "down", "up"):
+        raise ApiError(400, "Unbekanntes Ereignis")
+    return out
+
+
+def _dpi_aware() -> None:
+    """Echte Pixel statt skalierter, damit Klicks bei 125/150 % genau landen."""
+    import ctypes
+    for call in (lambda: ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)),
+                 lambda: ctypes.windll.shcore.SetProcessDpiAwareness(2),
+                 lambda: ctypes.windll.user32.SetProcessDPIAware()):
+        try:
+            if call():
+                return
+        except (AttributeError, OSError):
+            continue
+
+
+_WIN = {}
+
+
+def _win_api():
+    """ctypes-Strukturen fuer SendInput (nur einmal anlegen)."""
+    if not _WIN:
+        import ctypes
+        from ctypes import wintypes
+
+        class MOUSEINPUT(ctypes.Structure):
+            _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG), ("mouseData", wintypes.DWORD),
+                        ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+        class KEYBDINPUT(ctypes.Structure):
+            _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD),
+                        ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+        class HARDWAREINPUT(ctypes.Structure):
+            _fields_ = [("uMsg", wintypes.DWORD), ("wParamL", wintypes.WORD), ("wParamH", wintypes.WORD)]
+
+        class UNION(ctypes.Union):
+            _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT), ("hi", HARDWAREINPUT)]
+
+        class INPUT(ctypes.Structure):
+            _fields_ = [("type", wintypes.DWORD), ("u", UNION)]
+
+        _WIN.update(ctypes=ctypes, wintypes=wintypes, MOUSEINPUT=MOUSEINPUT, KEYBDINPUT=KEYBDINPUT,
+                    UNION=UNION, INPUT=INPUT)
+    return _WIN
+
+
+def _win_cursor():
+    w = _win_api()
+    pt = w["wintypes"].POINT()
+    if w["ctypes"].windll.user32.GetCursorPos(w["ctypes"].byref(pt)):
+        return pt.x, pt.y
+    return None
+
+
+def _win_send(events: list[dict]) -> None:
+    w = _win_api()
+    ctypes, INPUT, UNION = w["ctypes"], w["INPUT"], w["UNION"]
+    MOVE, ABS, WHEEL = 0x0001, 0x8000, 0x0800
+    BTN = {("left", "down"): 0x0002, ("left", "up"): 0x0004, ("right", "down"): 0x0008, ("right", "up"): 0x0010}
+    KEYUP, UNICODE, EXT = 0x0002, 0x0004, 0x0001
+    inputs = []
+
+    def mouse(flags, ev=None, data=0):
+        dx = dy = 0
+        if ev is not None:
+            dx, dy = int(round(ev["x"] * 65535)), int(round(ev["y"] * 65535))
+            flags |= MOVE | ABS
+        mi = w["MOUSEINPUT"](dx, dy, data & 0xFFFFFFFF, flags, 0, 0)
+        inputs.append(INPUT(0, UNION(mi=mi)))
+
+    def key(vk=0, scan=0, flags=0):
+        if vk in EXTENDED_KEYS:
+            flags |= EXT
+        inputs.append(INPUT(1, UNION(ki=w["KEYBDINPUT"](vk, scan, flags, 0, 0))))
+
+    for ev in events:
+        t = ev["t"]
+        if t == "move":
+            mouse(0, ev)
+        elif t in ("down", "up"):
+            mouse(BTN[(ev["b"], t)], ev)
+        elif t == "click":
+            mouse(0, ev)
+            for _ in range(ev["n"]):
+                mouse(BTN[(ev["b"], "down")])
+                mouse(BTN[(ev["b"], "up")])
+        elif t == "scroll":
+            mouse(WHEEL, ev, ev["dy"] * 120)
+        elif t == "text":
+            for ch in ev["s"]:
+                if ch == "\n":
+                    key(KEYS["enter"])
+                    key(KEYS["enter"], flags=KEYUP)
+                    continue
+                raw = ch.encode("utf-16-le")
+                for unit in struct.unpack(f"<{len(raw) // 2}H", raw):
+                    key(scan=unit, flags=UNICODE)
+                    key(scan=unit, flags=UNICODE | KEYUP)
+        elif t == "key":
+            k = ev["k"]
+            if k in KEYS:
+                vk = KEYS[k]
+            else:
+                vk = ctypes.windll.user32.VkKeyScanW(ord(k)) & 0xFF
+                if vk == 0xFF:
+                    raise ApiError(400, "Taste auf diesem Tastaturlayout nicht vorhanden")
+            for m in ev["mods"]:
+                key(KEYS[m])
+            key(vk)
+            key(vk, flags=KEYUP)
+            for m in reversed(ev["mods"]):
+                key(KEYS[m], flags=KEYUP)
+
+    if not inputs:
+        return
+    arr = (INPUT * len(inputs))(*inputs)
+    sent = ctypes.windll.user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
+    if sent != len(inputs):
+        raise ApiError(409, "Eingabe blockiert: Sperrbildschirm, Benutzerkontensteuerung oder Admin-Fenster?")
+
+
+class Screen:
+    """Bildschirmansicht. grab/cursor/send lassen sich fuer Tests ersetzen."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.grab = None
+        self.cursor = lambda: None
+        self.send = None
+        if IS_WIN and ImageGrab is not None:
+            _dpi_aware()
+            self.grab = ImageGrab.grab
+            self.cursor = _win_cursor
+            self.send = _win_send
+
+    @property
+    def available(self) -> bool:
+        return Image is not None and self.grab is not None
+
+    def frame(self, width: int, quality: int, since: str):
+        """-> (breite, hoehe, bild_id, jpeg_oder_None wenn unveraendert)"""
+        with self.lock:
+            img = self.grab()
+        sw, sh = img.size
+        if width < sw:
+            img = img.resize((width, max(1, round(sh * width / sw))), Image.BILINEAR)
+        img = img.convert("RGB")
+        fid = f"{zlib.crc32(img.tobytes()):08x}-{img.width}-{quality}"
+        if fid == since:
+            return sw, sh, fid, None
+        buf = io.BytesIO()
+        img.save(buf, "JPEG", quality=quality)
+        return sw, sh, fid, buf.getvalue()
+
+    def input(self, events) -> None:
+        if not isinstance(events, list) or not events or len(events) > 200:
+            raise ApiError(400, "Ereignisse fehlen")
+        checked = [check_event(ev) for ev in events]
+        if self.send is None:
+            raise ApiError(501, "Steuerung nur unter Windows")
+        self.send(checked)
+
+
 def new_id(name: str) -> str:
     return hashlib.sha1(f"{name}{time.time()}{secrets.token_hex(4)}".encode()).hexdigest()[:12]
 
@@ -521,6 +749,7 @@ class App:
         self.cpu = CpuSampler()
         self.cpu.start()
         self.startmenu = StartMenu()
+        self.screen = Screen()
         self.web = web_dir()
 
     # Dateisystem ----------------------------------------------------------
@@ -707,6 +936,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "version": VERSION,
             "remote_view_url": self.app.config["remote_view_url"],
             "windows": IS_WIN,
+            "screen": self.app.screen.available,
         })
 
     def api_status(self, q):
@@ -914,6 +1144,53 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.audit(f"Umbenannt: {src} -> {dst}")
         self.send_json({"ok": True, "path": dst})
 
+    def api_files_open(self, q):
+        path = self.app.safe_path(self.read_json().get("path"))
+        if not os.path.exists(path):
+            raise ApiError(404, "Nicht gefunden")
+        try:
+            if IS_WIN:
+                os.startfile(path)  # type: ignore[attr-defined]
+            else:
+                subprocess.Popen(["xdg-open", path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError as e:
+            raise ApiError(400, f"Oeffnen fehlgeschlagen: {e}")
+        self.audit(f"Geoeffnet: {path}")
+        self.send_json({"ok": True})
+
+    # Bildschirm ------------------------------------------------------------
+    def api_screen_frame(self, q):
+        scr = self.app.screen
+        if not scr.available:
+            raise ApiError(501, "Bildschirmansicht nur unter Windows verfuegbar")
+        try:
+            width = max(160, min(3840, int(q.get("w", 1280))))
+            quality = max(20, min(90, int(q.get("q", 60))))
+        except ValueError:
+            raise ApiError(400, "Ungueltige Parameter")
+        since = self.headers.get("X-Since") or ""
+        if not since:
+            self.audit("Bildschirm geoeffnet")
+        try:
+            sw, sh, fid, data = scr.frame(width, quality, since)
+        except OSError as e:  # z. B. Sperrbildschirm
+            raise ApiError(503, f"Bildschirm nicht lesbar (gesperrt?): {e}")
+        cur = scr.cursor()
+        extra = {"Cache-Control": "no-store", "X-Screen": f"{sw}x{sh}", "X-Frame-Id": fid,
+                 "X-Cursor": f"{cur[0]},{cur[1]}" if cur else ""}
+        if data is None:
+            self._headers(204, "text/plain", 0, extra)
+            return
+        self._headers(200, "image/jpeg", len(data), extra)
+        self.wfile.write(data)
+
+    def api_screen_input(self, q):
+        if not self.app.screen.available:
+            raise ApiError(501, "Bildschirmansicht nur unter Windows verfuegbar")
+        self.app.screen.input(self.read_json().get("events"))
+        self.send_json({"ok": True})
+
     def api_files_delete(self, q):
         path = self.app.safe_path(self.read_json().get("path"))
         if self.app.is_root(path):
@@ -957,6 +1234,9 @@ ROUTES = {
     ("POST", "/api/files/mkdir"): (H.api_files_mkdir, False),
     ("POST", "/api/files/rename"): (H.api_files_rename, False),
     ("POST", "/api/files/delete"): (H.api_files_delete, False),
+    ("POST", "/api/files/open"): (H.api_files_open, False),
+    ("GET", "/api/screen/frame"): (H.api_screen_frame, False),
+    ("POST", "/api/screen/input"): (H.api_screen_input, False),
 }
 
 

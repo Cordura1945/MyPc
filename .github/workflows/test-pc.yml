@@ -40,7 +40,7 @@ jobs:
       - name: MyPC-Agent bauen
         shell: pwsh
         run: |
-          python -m pip install -q pyinstaller
+          python -m pip install -q pyinstaller pillow
           pyinstaller --onefile --noconsole --log-level WARN --name MyPC-Agent --add-data "web;web" agent/mypc_agent.py
           if (-not (Test-Path dist\MyPC-Agent.exe)) { throw "Build fehlgeschlagen" }
 

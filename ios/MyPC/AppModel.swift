@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum Phase {
     case bios, bootLogo, setup, noBoot, running
@@ -72,6 +73,7 @@ final class AppModel: ObservableObject {
         webReady = false
         webError = false
         setupReturnsToRunning = false
+        setLandscape(false)
         guard let url = validURL else {
             phase = bootMode == .off ? .setup : .bios
             return
@@ -135,12 +137,28 @@ final class AppModel: ObservableObject {
         case "ready": webReady = true
         case "setup": openSetup()
         case "reboot": boot()
+        case "orient:all": setLandscape(true)
+        case "orient:portrait": setLandscape(false)
         default: break
+        }
+    }
+
+    /// Bildschirmansicht darf ins Querformat; sonst immer Hochformat.
+    func setLandscape(_ allowed: Bool) {
+        guard AppDelegate.allowLandscape != allowed else { return }
+        AppDelegate.allowLandscape = allowed
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
+        scene.windows.first?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        if !allowed {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
         }
     }
 
     func webFailed() {
         webError = true
-        if phase == .running { phase = .noBoot }
+        if phase == .running {
+            setLandscape(false)
+            phase = .noBoot
+        }
     }
 }

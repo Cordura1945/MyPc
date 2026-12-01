@@ -31,6 +31,7 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
         webView.scrollView.bounces = false
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.allowsBackForwardNavigationGestures = false
+        webView.allowsLinkPreview = false
     }
 
     func load(_ url: URL) {

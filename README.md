@@ -51,10 +51,13 @@ Beim Start bootet die App wie ein echter PC: BIOS mit Speichertest und echter Ve
 - **Alle Apps:** Liste aller installierten Programme. Mit 📌 heftest du eins an den Startbildschirm.
 - **Dateien:** Laufwerke durchsuchen, aufs iPhone laden (Teilen → „In Dateien sichern“) und vom iPhone hochladen. Lange drücken zum Umbenennen oder Löschen.
 - **Terminal:** PowerShell. Das Verzeichnis bleibt erhalten, Variablen nicht, weil jeder Befehl einzeln läuft. Abbruch nach 120 s.
-- **Bildschirm** (optional): Willst du Programmfenster sehen, installiere RustDesk auf PC und iPhone und trage in *Einstellungen → Bildschirm-Link* den Link ein. Dann erscheint eine Kachel dafür.
+- **Bildschirm:** Der PC-Desktop live, gesteuert per Finger. Tippen = Klick, lange drücken = Rechtsklick, ziehen = Maus ziehen, zwei Finger = scrollen, spreizen = zoomen. *Verschieben* bewegt den vergrößerten Ausschnitt. *Tastatur* tippt Text, *Tasten* bietet Sondertasten und Kürzel wie Strg+C oder Alt+Tab. *Sparsam* spart Datenvolumen. Dreht man das iPhone, läuft die Ansicht im Querformat.
+- **Auf dem PC öffnen:** im Dateimanager eine Datei oder .exe antippen → „Auf dem PC öffnen“. Danach springt die App in die Bildschirmansicht.
 
 ## Grenzen
-- Windows-Bestätigungsfenster („Darf diese App Änderungen vornehmen?“) lassen sich aus der Ferne nicht bestätigen.
+- Windows-Bestätigungsfenster („Darf diese App Änderungen vornehmen?“), der Sperrbildschirm und Strg+Alt+Entf laufen auf einem geschützten Desktop. Sie lassen sich weder sehen noch bedienen.
+- Programme, die als Administrator laufen, nehmen keine Maus- oder Tastatureingaben an.
+- Die Bildschirmansicht zeigt nur den Hauptmonitor.
 - Interaktive Konsolenprogramme, die auf Eingaben warten, funktionieren im Terminal nicht.
 - Nach **Herunterfahren** oder **Energie sparen** ist der PC aus der App nicht mehr erreichbar.
 - Der Agent hält den PC wach, solange er läuft (`keep_awake`).

@@ -35,7 +35,7 @@ Du tippst auf das MyPC-Icon, siehst eine Boot-Animation und landest auf einem Ha
 3. *Teilen → Zum Home-Bildschirm*. Ab jetzt startet MyPC im Vollbild wie eine App.
 
 ### 4b. Alternativ: echte iPhone-App (.ipa)
-`MyPC.ipa` aus GitHub Actions (Workflow „MyPC iOS-App bauen“ → *Artifacts* → `MyPC-ipa`) mit SideStore installieren.
+`MyPC.ipa` aus dem Branch **`builds`** laden (Repo → Branch `builds` → `MyPC.ipa` → *Download*) und mit SideStore installieren. Jeder Push baut sie neu.
 Beim Start bootet die App wie ein echter PC: BIOS mit Speichertest und echter Verbindungsprüfung, danach das Boot-Logo und dann MyPC.
 - Beim ersten Start: „CMOS checksum error“ → **Setup** öffnet sich → PC-Adresse eintragen → *F10 Speichern*.
 - **[DEL]** im BIOS öffnet das Setup jederzeit. Antippen überspringt die Animation.
@@ -73,6 +73,20 @@ Beim Start bootet die App wie ein echter PC: BIOS mit Speichertest und echter Ve
 | „PC nicht erreichbar“ | Tailscale auf dem iPhone an? PC an? Läuft `MyPC-Agent.exe` im Task-Manager? |
 | Port belegt | In `config.json` `"port"` ändern und `tailscale serve --bg <port>` erneut ausführen. |
 | Autostart abschalten | Task-Manager → Autostart-Apps → MyPC deaktivieren |
+
+## Test-PC ohne eigene Hardware
+Ein Windows-Rechner bei GitHub mit MyPC-Agent in deinem Tailscale-Netz. Kostenlos, solange das Repo öffentlich ist, und bis zu ca. 5,5 Stunden pro Lauf.
+
+**Einmalig:**
+1. Tailscale-Verwaltung → *Settings → Keys → Generate auth key*. **Ephemeral** und **Pre-approved** anhaken. Ephemeral heißt: Der Test-PC verschwindet danach automatisch aus deinem Netz.
+2. In der Tailscale-Verwaltung unter *DNS* **MagicDNS** und **HTTPS Certificates** aktivieren.
+3. GitHub → *Settings → Secrets and variables → Actions*: `TS_AUTHKEY` (Schlüssel aus Schritt 1) und `MYPC_PIN` (4–12 Ziffern) anlegen.
+
+**Starten:** *Actions* → „Test-PC starten“ → *Run workflow*, Laufzeit wählen. Nach ca. 3 Minuten erscheint das Gerät **mypc-test** in Tailscale. In der App ins Setup gehen und `https://mypc-test.<dein-tailnet>.ts.net` eintragen.
+**Beenden:** Lauf abbrechen (*Cancel*). Auch Neustart oder Herunterfahren aus der App beendet ihn.
+
+Unterschiede zum echten PC: Windows Server statt Windows 11, nach dem Lauf ist alles gelöscht, und Energie-Funktionen oder Autostart lassen sich dort nicht sinnvoll testen. Einen sichtbaren Desktop gibt es, mit 1024 × 768.
+Die Logs sind öffentlich. Der Workflow gibt deshalb weder deine Adresse noch deine Eingaben aus.
 
 ## Entwicklung
 ```

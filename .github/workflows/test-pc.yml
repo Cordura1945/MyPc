@@ -1,0 +1,131 @@
+name: Test-PC starten
+
+# Startet einen Windows-Rechner bei GitHub mit MyPC-Agent in deinem Tailscale-Netz.
+# Beenden: diesen Lauf unter "Actions" abbrechen (Cancel), sonst endet er nach der gewaehlten Zeit.
+# Achtung: Die Logs sind oeffentlich. Deshalb werden weder Adresse noch Befehle ausgegeben.
+
+on:
+  workflow_dispatch:
+    inputs:
+      minuten:
+        description: "Laufzeit in Minuten (5 bis 340)"
+        required: true
+        default: "120"
+
+concurrency:
+  group: test-pc
+
+jobs:
+  test-pc:
+    runs-on: windows-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Secrets pruefen
+        shell: pwsh
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+          MYPC_PIN: ${{ secrets.MYPC_PIN }}
+        run: |
+          if (-not $env:TS_AUTHKEY) { throw "Secret TS_AUTHKEY fehlt (Repo -> Settings -> Secrets and variables -> Actions)." }
+          if ($env:MYPC_PIN -notmatch '^\d{4,12}$') { throw "Secret MYPC_PIN fehlt oder besteht nicht aus 4 bis 12 Ziffern." }
+          "MYPC_HOME=$env:RUNNER_TEMP\mypc" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "Secrets vorhanden."
+
+      - name: MyPC-Agent bauen
+        shell: pwsh
+        run: |
+          python -m pip install -q pyinstaller
+          pyinstaller --onefile --noconsole --log-level WARN --name MyPC-Agent --add-data "web;web" agent/mypc_agent.py
+          if (-not (Test-Path dist\MyPC-Agent.exe)) { throw "Build fehlgeschlagen" }
+
+      - name: PIN setzen und Agent starten
+        shell: pwsh
+        env:
+          MYPC_PIN: ${{ secrets.MYPC_PIN }}
+        run: |
+          New-Item -ItemType Directory -Force $env:MYPC_HOME | Out-Null
+          python -c "import os, sys; sys.path.insert(0, 'agent'); import mypc_agent as m; from pathlib import Path; m.Config(Path(os.environ['MYPC_HOME']) / 'config.json').update(pin=m.hash_pin(os.environ['MYPC_PIN']))"
+          Start-Process dist\MyPC-Agent.exe -ArgumentList '--no-autostart'
+          Start-Sleep 5
+          $r = Invoke-WebRequest http://127.0.0.1:8765/manifest.webmanifest -UseBasicParsing
+          if ($r.StatusCode -ne 200) { throw "Agent antwortet nicht" }
+          "Agent laeuft (sichtbarer Desktop, Sitzung $((Get-Process MyPC-Agent | Select-Object -First 1).SessionId))."
+
+      - name: Tailscale installieren und verbinden
+        shell: pwsh
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+        run: |
+          $ts = "C:\Program Files\Tailscale\tailscale.exe"
+          try {
+            $msi = (Invoke-RestMethod "https://pkgs.tailscale.com/stable/?mode=json").MSIs.amd64
+            if (-not $msi) { throw "kein MSI im Index" }
+            Invoke-WebRequest "https://pkgs.tailscale.com/stable/$msi" -OutFile "$env:RUNNER_TEMP\ts.msi"
+            Start-Process msiexec.exe -ArgumentList '/i', "`"$env:RUNNER_TEMP\ts.msi`"", '/quiet', '/norestart' -Wait
+          } catch {
+            "MSI-Installation nicht moeglich ($_), nutze Chocolatey."
+            choco install tailscale -y --no-progress | Out-Null
+          }
+          if (-not (Test-Path $ts)) { throw "Tailscale wurde nicht installiert" }
+          for ($i = 0; $i -lt 30 -and (Get-Service Tailscale -ErrorAction SilentlyContinue).Status -ne 'Running'; $i++) { Start-Sleep 2 }
+          & $ts up --authkey=$env:TS_AUTHKEY --hostname=mypc-test --unattended
+          if ($LASTEXITCODE) { throw "tailscale up fehlgeschlagen (Auth-Key gueltig und nicht abgelaufen?)" }
+          "TS=$ts" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "Mit Tailscale verbunden."
+
+      - name: HTTPS ueber Tailscale freigeben
+        shell: pwsh
+        run: |
+          # serve kann haengen, wenn HTTPS im Tailnet nicht aktiviert ist -> mit Zeitlimit
+          $p = Start-Process $env:TS -ArgumentList 'serve', '--bg', '8765' -PassThru -NoNewWindow
+          $null = $p.Handle  # sonst liefert PowerShell spaeter keinen ExitCode
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "tailscale serve haengt: In der Tailscale-Verwaltung unter DNS 'MagicDNS' und 'HTTPS Certificates' aktivieren." }
+          if ($p.ExitCode) { throw "tailscale serve fehlgeschlagen (MagicDNS und HTTPS Certificates aktiviert?)" }
+          $dns = ((& $env:TS status --json | ConvertFrom-Json).Self.DNSName).TrimEnd('.')
+          $ok = $false
+          for ($i = 0; $i -lt 12 -and -not $ok; $i++) {
+            try { $ok = (Invoke-WebRequest "https://$dns/manifest.webmanifest" -UseBasicParsing -TimeoutSec 20).StatusCode -eq 200 } catch { Start-Sleep 5 }
+          }
+          if (-not $ok) { throw "HTTPS-Adresse antwortet nicht (Zertifikat?)" }
+          $name = $dns.Split('.')[0]
+          "Test-PC bereit. Geraetename: $name"
+          @"
+          ## Test-PC laeuft
+          - Geraet in Tailscale: **$name**
+          - Adresse fuer die App (Setup): ``https://$name.<dein-tailnet>.ts.net``
+            Den Tailnet-Namen zeigt die Tailscale-App beim Geraet.
+          - PIN: dein Secret ``MYPC_PIN``
+          - Beenden: diesen Lauf abbrechen (Cancel). Neustart/Herunterfahren in der App beendet ihn ebenfalls.
+          "@ | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+
+      - name: Laufen lassen
+        shell: pwsh
+        env:
+          MINUTEN: ${{ inputs.minuten }}
+        run: |
+          $min = 120
+          if ($env:MINUTEN -match '^\d+$') { $min = [Math]::Min(340, [Math]::Max(5, [int]$env:MINUTEN)) }
+          $end = (Get-Date).AddMinutes($min)
+          "Test-PC laeuft $min Minuten."
+          while ((Get-Date) -lt $end) {
+            if (-not (Get-Process MyPC-Agent -ErrorAction SilentlyContinue)) {
+              "Agent war beendet, starte neu."
+              Start-Process dist\MyPC-Agent.exe -ArgumentList '--no-autostart'
+            }
+            "Noch $([int]($end - (Get-Date)).TotalMinutes) Minuten."
+            Start-Sleep 300
+          }
+
+      - name: Aufraeumen
+        if: always()
+        shell: pwsh
+        run: |
+          if ($env:TS -and (Test-Path $env:TS)) { & $env:TS logout }
+          Get-Process MyPC-Agent -ErrorAction SilentlyContinue | Stop-Process -Force
+          "Test-PC aus Tailscale abgemeldet."

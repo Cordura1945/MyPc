@@ -236,6 +236,111 @@ class AgentTest(unittest.TestCase):
         st, _ = self.api("POST", "/api/files/open", {"path": str(self.outside / "secret.txt")})
         self.assertEqual(st, 403)
 
+    # --- Desktop-Modus: Desktop, Kopieren/Verschieben, neue Dateien --------
+    def test_desktop_listing(self):
+        desk = self.files / "Desktop"
+        desk.mkdir(exist_ok=True)
+        (desk / "Bericht.docx").write_text("x")
+        (desk / "desktop.ini").write_text("x")
+        (desk / "Projekte").mkdir(exist_ok=True)
+        saved = m.desktop_dir
+        m.desktop_dir = lambda: str(desk)
+        try:
+            st, d = self.api("GET", "/api/desktop")
+        finally:
+            m.desktop_dir = saved
+        self.assertEqual(st, 200)
+        labels = [(i["label"], i["dir"], i["ext"]) for i in d["items"]]
+        self.assertEqual(labels, [("Projekte", True, ""), ("Bericht", False, ".docx")])  # Ordner zuerst, ohne desktop.ini
+
+    def test_copy_move_newfile_mkdir(self):
+        src = self.files / "quelle"
+        dst = self.files / "ziel"
+        for d in (src, dst):
+            d.mkdir(exist_ok=True)
+        (src / "a.txt").write_text("A")
+        (src / "ordner").mkdir(exist_ok=True)
+        (src / "ordner" / "b.txt").write_text("B")
+        st, d = self.api("POST", "/api/files/copy", {"paths": [str(src / "a.txt"), str(src / "ordner")], "dest": str(dst)})
+        self.assertEqual(st, 200, d)
+        self.assertTrue((dst / "a.txt").exists() and (dst / "ordner" / "b.txt").exists())
+        st, d = self.api("POST", "/api/files/copy", {"paths": [str(src / "a.txt")], "dest": str(dst)})
+        self.assertTrue(d["paths"][0].endswith("a - Kopie.txt"))
+        st, d = self.api("POST", "/api/files/copy", {"paths": [str(src / "a.txt")], "dest": str(dst), "move": True})
+        self.assertFalse((src / "a.txt").exists())
+        self.assertTrue(d["paths"][0].endswith("a - Kopie (2).txt"))
+        # Ordner nicht in sich selbst
+        st, _ = self.api("POST", "/api/files/copy", {"paths": [str(src / "ordner")], "dest": str(src / "ordner")})
+        self.assertEqual(st, 400)
+        # nichts von ausserhalb
+        st, _ = self.api("POST", "/api/files/copy", {"paths": [str(self.outside / "secret.txt")], "dest": str(dst)})
+        self.assertEqual(st, 403)
+        st, d = self.api("POST", "/api/files/newfile", {"dir": str(dst), "name": "Neues Textdokument.txt"})
+        st, d2 = self.api("POST", "/api/files/newfile", {"dir": str(dst), "name": "Neues Textdokument.txt"})
+        self.assertTrue(d2["path"].endswith("Neues Textdokument (2).txt"))
+        self.api("POST", "/api/files/mkdir", {"dir": str(dst), "name": "Neuer Ordner", "unique": True})
+        st, d = self.api("POST", "/api/files/mkdir", {"dir": str(dst), "name": "Neuer Ordner", "unique": True})
+        self.assertTrue(d["path"].endswith("Neuer Ordner (2)"))
+
+    def test_icon_and_wallpaper_stub(self):
+        from PIL import Image
+        shell = self.app.shell
+        saved = (shell.icon, shell.wallpaper, dict(shell.cache))
+        calls = []
+        shell.icon = lambda src: calls.append(src) or Image.new("RGBA", (256, 256), (255, 0, 0, 255))
+        shell.wallpaper = lambda: Image.new("RGB", (3840, 2160), (0, 90, 200))
+        shell.cache.clear()
+        try:
+            (self.files / "bild.png").write_bytes(b"x")
+            # Bilder laden ohne X-MyPC-Header (fuer <img>), aber nur mit Login
+            r, body = self.req("GET", "/api/icon?s=64&path=" + str(self.files / "bild.png"), cookie=self.cookie, headers={"X-MyPC": "0"})
+            self.assertEqual((r.status, Image.open(io.BytesIO(body)).size), (200, (64, 64)))
+            r, _ = self.req("GET", "/api/icon?s=64&path=" + str(self.files / "bild.png"), headers={"X-MyPC": "0"})
+            self.assertEqual(r.status, 401)
+            r, _ = self.req("GET", "/api/icon?s=64&path=" + str(self.outside / "secret.txt"), cookie=self.cookie)
+            self.assertEqual(r.status, 403)
+            self.req("GET", "/api/icon?s=64&path=" + str(self.files / "bild.png"), cookie=self.cookie)
+            self.assertEqual(len(calls), 1)  # zweiter Abruf aus dem Zwischenspeicher
+            r, body = self.req("GET", "/api/wallpaper?w=1290", cookie=self.cookie, headers={"X-MyPC": "0"})
+            self.assertEqual((r.status, Image.open(io.BytesIO(body)).width), (200, 1290))
+            r, _ = self.req("GET", "/api/icon?sys=gibtsnicht", cookie=self.cookie)
+            self.assertEqual(r.status, 404)
+        finally:
+            shell.icon, shell.wallpaper = saved[0], saved[1]
+            shell.cache.clear()
+            shell.cache.update(saved[2])
+
+    # --- Desktop-Modus echt (nur Windows) ---------------------------------
+    @unittest.skipUnless(os.name == "nt", "nur Windows")
+    def test_windows_icons_wallpaper(self):
+        from PIL import Image
+        (self.files / "notiz.txt").write_text("x")
+        for q in ("path=" + str(self.files / "notiz.txt"), "path=" + str(self.files), "sys=explorer",
+                  "sys=taskmgr", "sys=screen", "sys=settings", "sys=terminal", "sys=actions", "sys=trash", "sys=power"):
+            r, body = self.req("GET", "/api/icon?s=96&" + q, cookie=self.cookie)
+            self.assertEqual(r.status, 200, (q, body[:200]))
+            img = Image.open(io.BytesIO(body))
+            self.assertEqual(img.size, (96, 96), q)
+            alpha = img.getchannel("A").getextrema()
+            self.assertTrue(alpha[1] == 255 and alpha[0] == 0, (q, alpha))  # sichtbar und mit Transparenz
+        r, body = self.req("GET", "/api/wallpaper?w=800", cookie=self.cookie)
+        self.assertIn(r.status, (200, 404))  # 404 = kein Bild gesetzt
+        if r.status == 200:
+            self.assertEqual(Image.open(io.BytesIO(body)).format, "JPEG")
+
+    @unittest.skipUnless(os.name == "nt", "nur Windows")
+    def test_windows_recycle_bin(self):
+        f = self.files / "weg.txt"
+        f.write_text("x")
+        st, _ = self.api("POST", "/api/files/delete", {"path": str(f)})
+        self.assertEqual(st, 200)
+        self.assertFalse(f.exists())
+        st, d = self.api("GET", "/api/trash")
+        self.assertGreaterEqual(d["trash"]["count"], 1)
+        st, d = self.api("POST", "/api/trash/empty", {})
+        self.assertEqual(st, 200, d)
+        self.assertEqual(d["trash"]["count"], 0)
+
     # --- Bildschirm (mit Ersatz-Bildschirm, laeuft ueberall) ---------------
     def test_screen_frame_and_input_stub(self):
         from PIL import Image

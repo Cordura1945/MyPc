@@ -1,7 +1,8 @@
 'use strict';
 /* MyPC - Handy-Oberflaeche fuer den eigenen PC */
 
-const state = { info: null, apps: [], statusTimer: null, term: null, filesPath: '', filesBody: null };
+const state = { info: null, apps: [], statusTimer: null, term: null, filesPath: '', filesBody: null,
+  desktop: null, clip: null, files: null, sel: null, query: null, ticks: 0, wallLoaded: false };
 const $ = (s) => document.querySelector(s);
 // Laeuft in der iOS-App (WKWebView)? Dann uebernimmt die App Boot-Animation und Downloads.
 const NATIVE = /MyPCApp/.test(navigator.userAgent);
@@ -61,6 +62,7 @@ const P = {
   expand: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
   fullscreen: '<path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"/><rect x="8" y="8" width="8" height="8" rx="1"/>',
   chevron: '<path d="m9 5 7 7-7 7"/>',
+  paste: '<rect x="8" y="3" width="8" height="4" rx="1"/><path d="M16 5h2a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h2"/>',
 };
 const svg = (n) => `<svg viewBox="0 0 24 24">${P[n] || ''}</svg>`;
 
@@ -125,12 +127,15 @@ const safe = (fn) => async (...a) => {
 
 /* ---------- Sheets & Formulare ---------- */
 
+let sheetSeq = 0;
 function sheet({ title, text, content, buttons = [], cancel = 'Abbrechen' }) {
   return new Promise((resolve) => {
     const root = $('#sheet');
+    const mine = ++sheetSeq;
     const close = (val) => {
       root.classList.remove('in');
-      setTimeout(() => { root.classList.add('hidden'); root.replaceChildren(); }, 220);
+      // nur aufraeumen, wenn inzwischen kein neues Menue geoeffnet wurde (z. B. Rueckfrage nach "Loeschen")
+      setTimeout(() => { if (sheetSeq === mine) { root.classList.add('hidden'); root.replaceChildren(); } }, 220);
       resolve(val);
     };
     const panel = h('div', { class: 'sheet-panel' },
@@ -139,7 +144,8 @@ function sheet({ title, text, content, buttons = [], cancel = 'Abbrechen' }) {
       content || null,
       buttons.map((b) => h('button', { class: 'sheet-btn ' + (b.kind || ''), onclick: () => { if (b.action) b.action(); close(b.value); } }, b.label)),
       h('button', { class: 'sheet-btn cancel', onclick: () => close(null) }, cancel));
-    root.replaceChildren(h('div', { class: 'sheet-backdrop', onclick: () => close(null) }), panel);
+    const openedAt = Date.now();  // Nachklick vom Oeffnen nicht als Schliessen werten
+    root.replaceChildren(h('div', { class: 'sheet-backdrop', onclick: () => { if (Date.now() - openedAt > 400) close(null); } }), panel);
     root.classList.remove('hidden');
     void root.offsetWidth;
     root.classList.add('in');
@@ -251,24 +257,48 @@ function showOffline(msg) { show('offline'); $('#offline-msg').textContent = msg
 /* ---------- Startbildschirm ---------- */
 
 const SYS = {
-  files: { label: 'Dateien', icon: 'files', color: 'c-blue', open: () => viewFiles('') },
-  terminal: { label: 'Terminal', icon: 'terminal', color: 'c-dark', open: () => viewTerminal() },
-  apps: { label: 'Alle Apps', icon: 'apps', color: 'c-violet', open: () => viewApps() },
-  power: { label: 'Energie', icon: 'power', color: 'c-red', open: () => viewPower() },
-  tasks: { label: 'Task-Manager', icon: 'tasks', color: 'c-green', open: () => viewTasks() },
-  actions: { label: 'Aktionen', icon: 'actions', color: 'c-orange', open: () => viewActions() },
-  screen: { label: 'Bildschirm', icon: 'screen', color: 'c-cyan', open: () => viewScreen() },
-  settings: { label: 'Einstellungen', icon: 'settings', color: 'c-gray', open: () => viewSettings() },
+  files: { sysIcon: 'explorer', label: 'Dateien', icon: 'files', color: 'c-blue', open: () => viewFiles('') },
+  terminal: { sysIcon: 'terminal', label: 'Terminal', icon: 'terminal', color: 'c-dark', open: () => viewTerminal() },
+  apps: { sysIcon: 'apps', label: 'Alle Apps', icon: 'apps', color: 'c-violet', open: () => viewApps() },
+  power: { sysIcon: 'power', label: 'Energie', icon: 'power', color: 'c-red', open: () => viewPower() },
+  tasks: { sysIcon: 'taskmgr', label: 'Task-Manager', icon: 'tasks', color: 'c-green', open: () => viewTasks() },
+  actions: { sysIcon: 'actions', label: 'Aktionen', icon: 'actions', color: 'c-orange', open: () => viewActions() },
+  screen: { sysIcon: 'screen', label: 'Bildschirm', icon: 'screen', color: 'c-cyan', open: () => viewScreen() },
+  settings: { sysIcon: 'settings', label: 'Einstellungen', icon: 'settings', color: 'c-gray', open: () => viewSettings() },
 };
 
-function sysTile(key) {
-  const s = SYS[key];
-  return h('button', { class: 'tile', onclick: s.open },
-    h('span', { class: 'tile-icon ' + s.color, html: svg(s.icon) }),
-    h('span', { class: 'tile-label' }, s.label));
+/* ---------- Echte Windows-Icons und Desktop ---------- */
+
+const sysSrc = (k) => `/api/icon?s=144&sys=${k}`;
+const pathSrc = (p) => `/api/icon?s=144&path=${encodeURIComponent(p)}`;
+const appSrc = (id) => `/api/icon?s=144&app=${encodeURIComponent(id)}`;
+const extOf = (name) => { const m = /\.[^.\\/]+$/.exec(name || ''); return m ? m[0].toLowerCase() : ''; };
+
+// Icon direkt vom PC (wie im Explorer); faellt bei Fehler auf ein MyPC-Symbol zurueck
+function iconImg(src, fallback) {
+  if (!state.info.icons || !src) return fallback();
+  const img = h('img', { class: 'wi', alt: '', src, draggable: 'false', loading: 'lazy' });
+  img.addEventListener('error', () => img.replaceWith(fallback()), { once: true });
+  return img;
 }
 
-// Tippen = Aktion, lange druecken = Menue
+const TYPE_GROUPS = [
+  ['ft-img', 'file', ['.png', '.jpg', '.jpeg', '.gif', '.heic', '.webp', '.bmp', '.svg']],
+  ['ft-exe', 'screen', ['.exe', '.lnk', '.url', '.msi', '.bat', '.cmd', '.ps1', '.appref-ms']],
+  ['ft-doc', 'file', ['.doc', '.docx', '.pdf', '.txt', '.md', '.rtf', '.odt']],
+  ['ft-sheet', 'file', ['.xls', '.xlsx', '.csv', '.ods']],
+  ['ft-zip', 'file', ['.zip', '.7z', '.rar', '.tar', '.gz']],
+  ['ft-media', 'file', ['.mp3', '.wav', '.mp4', '.mov', '.mkv', '.avi', '.m4a']],
+];
+function typeIcon(it) {
+  if (it.dir) return h('span', { class: 'ft ft-folder', html: svg('folder') });
+  const ext = it.ext || extOf(it.name);
+  const g = TYPE_GROUPS.find(([, , list]) => list.includes(ext));
+  return h('span', { class: 'ft ' + (g ? g[0] : 'ft-file'), html: svg(g ? g[1] : 'file') });
+}
+const sysFallback = (sy) => () => h('span', { class: 'tile-icon ' + sy.color, html: svg(sy.icon) });
+
+// Tippen = Aktion, lange druecken = Menue (wie Rechtsklick)
 function pressable(el, onTap, onLong) {
   let timer = null, fired = false;
   const cancel = () => { if (timer) clearTimeout(timer); timer = null; };
@@ -276,9 +306,28 @@ function pressable(el, onTap, onLong) {
     fired = false;
     timer = setTimeout(() => { fired = true; timer = null; onLong(); }, 550);
   }, { passive: true });
-  ['touchend', 'touchmove', 'touchcancel'].forEach((ev) => el.addEventListener(ev, cancel));
+  ['touchmove', 'touchcancel'].forEach((ev) => el.addEventListener(ev, cancel));
+  // nach langem Druecken keinen Klick mehr ausloesen (der wuerde das gerade geoeffnete Menue treffen)
+  el.addEventListener('touchend', (e) => { if (fired) e.preventDefault(); cancel(); });
   el.addEventListener('contextmenu', (e) => { e.preventDefault(); if (!timer && !fired) onLong(); });
   el.addEventListener('click', () => { if (fired) { fired = false; return; } onTap(); });
+}
+
+function dkTile(label, icon, onTap, onLong) {
+  const el = h('button', { class: 'dk' }, h('span', { class: 'dk-ic' }, icon), h('span', { class: 'dk-label' }, label));
+  if (onLong) pressable(el, onTap, onLong);
+  else el.addEventListener('click', onTap);
+  return el;
+}
+
+function sysTile(key) {
+  const sy = SYS[key];
+  return dkTile(sy.label, iconImg(sy.sysIcon && sysSrc(sy.sysIcon), sysFallback(sy)), sy.open);
+}
+
+function dockBtn(key) {
+  const sy = SYS[key];
+  return h('button', { class: 'tb', 'aria-label': sy.label, onclick: sy.open }, iconImg(sy.sysIcon && sysSrc(sy.sysIcon), sysFallback(sy)));
 }
 
 const launchApp = safe(async (app) => { await api('apps/launch', { id: app.id }); toast('Gestartet: ' + app.name); });
@@ -294,21 +343,61 @@ const appMenu = safe(async (app) => {
 });
 
 function appTile(app) {
-  const t = h('button', { class: 'tile' }, letterIcon(app.name, 'tile-icon'), h('span', { class: 'tile-label' }, app.name));
-  pressable(t, () => launchApp(app), () => appMenu(app));
-  return t;
+  return dkTile(app.name, iconImg(app.path ? appSrc(app.id) : null, () => letterIcon(app.name, 'tile-icon')),
+    () => launchApp(app), () => appMenu(app));
 }
+
+const trashMenu = safe(async () => {
+  const t = (state.desktop && state.desktop.trash) || { count: 0, size: 0 };
+  const v = await sheet({
+    title: 'Papierkorb',
+    text: t.count ? `${t.count} ${t.count === 1 ? 'Element' : 'Elemente'} · ${fmtBytes(t.size)}` : 'Der Papierkorb ist leer.',
+    buttons: t.count ? [{ label: 'Papierkorb leeren', value: 'empty', kind: 'danger' }] : [],
+    cancel: 'Schließen',
+  });
+  if (v === 'empty' && (await confirmSheet('Papierkorb leeren?', 'Die Dateien werden endgültig gelöscht.', 'Leeren', true))) {
+    await api('trash/empty', {});
+    toast('Papierkorb geleert');
+    loadDesktop();
+  }
+});
 
 function renderHome() {
   const i = state.info;
   $('#home-name').textContent = i.name;
   $('#home-os').textContent = i.os;
-  const keys = ['screen', 'tasks', 'actions', 'settings'];
-  $('#home-grid').replaceChildren(...keys.map(sysTile), ...state.apps.map(appTile));
-  $('#dock').replaceChildren(...['files', 'terminal', 'apps', 'power'].map(sysTile));
+  const tiles = ['screen', 'tasks', 'actions', 'settings'].map(sysTile);
+  const d = state.desktop;
+  if (d && d.trash) tiles.push(dkTile('Papierkorb', iconImg(sysSrc(d.trash.count ? 'trash-full' : 'trash'), () => h('span', { class: 'tile-icon c-gray', html: svg('trash') })), trashMenu, trashMenu));
+  for (const it of (d && d.items) || []) tiles.push(dkTile(it.label, iconImg(pathSrc(it.path), () => typeIcon(it)), () => openItem(it), () => itemMenu(it)));
+  for (const app of state.apps) tiles.push(appTile(app));
+  $('#home-grid').replaceChildren(...tiles);
+  $('#dock').replaceChildren(...['files', 'terminal', 'apps', 'power'].map(dockBtn));
 }
 
-function openHome() { show('home'); renderHome(); startStatus(); }
+async function loadDesktop() {
+  try {
+    state.desktop = await api('desktop');
+    if (!$('#home').classList.contains('hidden')) renderHome();
+  } catch { /* Startbildschirm bleibt wie er ist */ }
+}
+
+// Echtes Hintergrundbild des PCs
+function loadWallpaper() {
+  if (state.wallLoaded || !state.info.icons) return;
+  state.wallLoaded = true;
+  const w = Math.min(2560, Math.round(Math.max(screen.width, screen.height) * (window.devicePixelRatio || 2)));
+  const url = `/api/wallpaper?w=${w}`;
+  const pre = new Image();
+  pre.onload = () => {
+    const home = $('#home');
+    home.style.backgroundImage = `linear-gradient(180deg, rgba(0,0,0,.38), rgba(0,0,0,0) 26%, rgba(0,0,0,0) 72%, rgba(0,0,0,.4)), url("${url}")`;
+    home.classList.add('wall');
+  };
+  pre.src = url;
+}
+
+function openHome() { show('home'); renderHome(); startStatus(); loadDesktop(); loadWallpaper(); }
 
 async function refreshStatus() {
   try {
@@ -316,6 +405,7 @@ async function refreshStatus() {
     $('#stat-cpu').textContent = s.cpu == null ? '–' : Math.round(s.cpu) + ' %';
     $('#stat-ram').textContent = s.mem.total ? Math.round((100 * s.mem.used) / s.mem.total) + ' %' : '–';
     $('#stat-up').textContent = fmtUptime(s.uptime);
+    if (++state.ticks % 4 === 0) loadDesktop();  // Aenderungen am PC-Desktop nachziehen
   } catch (e) {
     if (e.status === 0) showOffline(e.message);
   }
@@ -354,6 +444,7 @@ function closeView(instant) {
   setTimeout(() => v.classList.add('hidden'), 260);
   renderHome();
   startStatus();
+  loadDesktop();
 }
 
 const iconBtn = (icon, onclick, label) => h('button', { class: 'icon-btn', 'aria-label': label, onclick, html: svg(icon) });
@@ -368,28 +459,99 @@ function row(icon, title, sub, onTap, opt = {}) {
   return el;
 }
 
-/* Dateien */
-function viewFiles(path) {
+/* Dateien (wie im Explorer) */
+const FOLDER_NAMES = { desktop: 'Desktop', documents: 'Dokumente', downloads: 'Downloads', pictures: 'Bilder' };
+
+// Ist die Dateiansicht gerade sichtbar? (geschlossene Ansichten bleiben unsichtbar im Dokument)
+const filesOpen = () => !!(state.filesBody && state.filesBody.isConnected && $('#view').classList.contains('in'));
+
+function refreshAfterChange() {
+  if (filesOpen()) loadFiles(state.filesPath);
+  loadDesktop();
+}
+
+function fileIcon(it) {
+  return h('span', { class: 'row-wi' }, iconImg(pathSrc(it.path), () => typeIcon(it)));
+}
+
+// Versteckte Dateiauswahl; .click() muss direkt im Fingertipp passieren (iOS)
+function uploadPicker(getDir) {
   const picker = h('input', { type: 'file', multiple: true, class: 'hidden' });
   picker.addEventListener('change', safe(async () => {
     const files = [...picker.files];
     picker.value = '';
-    if (files.length) await uploadAll(files);
+    if (files.length) await uploadAll(files, getDir());
   }));
-  const body = openView('Dateien', {
-    action: [
-      iconBtn('folderplus', safe(mkdir), 'Neuer Ordner'),
-      iconBtn('upload', () => (state.filesPath ? picker.click() : toast('Erst einen Ordner öffnen')), 'Hochladen'),
-    ],
-  });
+  document.body.append(picker);
+  return picker;
+}
+
+function setClip(items, move) {
+  state.clip = { paths: items.map((i) => i.path), move, n: items.length };
+  toast(`${items.length} ${move ? 'ausgeschnitten' : 'kopiert'} – Einfügen über „+“ oder „⋯“`);
+  if (filesOpen()) renderFiles();
+}
+
+const paste = safe(async (dest) => {
+  const c = state.clip;
+  if (!c) return;
+  const r = await api('files/copy', { paths: c.paths, dest, move: c.move });
+  if (c.move) state.clip = null;
+  toast(`${r.paths.length} eingefügt`);
+  refreshAfterChange();
+});
+
+const newMenu = safe(async (dir, picker) => {
+  const buttons = [{ label: 'Neuer Ordner', value: 'folder' }, { label: 'Neue Textdatei', value: 'text' },
+    { label: 'Vom iPhone hochladen', value: 'upload', action: () => picker.click() }];
+  if (state.clip) buttons.unshift({ label: `Einfügen (${state.clip.n})`, value: 'paste', kind: 'primary' });
+  const v = await sheet({ title: 'Neu', buttons });
+  if (v === 'paste') return paste(dir);
+  if (v === 'folder' || v === 'text') {
+    const folder = v === 'folder';
+    const f = await form(folder ? 'Neuer Ordner' : 'Neue Textdatei', [{ name: 'name', label: 'Name', value: folder ? 'Neuer Ordner' : 'Neues Textdokument.txt' }], 'Erstellen');
+    if (!f || !f.name) return;
+    await api(folder ? 'files/mkdir' : 'files/newfile', { dir, name: f.name, unique: true });
+    refreshAfterChange();
+  }
+});
+
+function viewFiles(path) {
+  state.sel = null;
+  state.query = null;
+  const picker = uploadPicker(() => state.filesPath);
+  const pasteBtn = iconBtn('paste', () => paste(state.filesPath), 'Einfügen');
+  pasteBtn.classList.add('paste-btn');
+  const more = iconBtn('more', safe(async () => {
+    const inFolder = !!state.filesPath;
+    const buttons = [{ label: 'Suchen', value: 'search' }];
+    if (inFolder) {
+      buttons.push({ label: 'Auswählen', value: 'select' }, { label: 'Neuer Ordner', value: 'folder' }, { label: 'Neue Textdatei', value: 'text' },
+        { label: 'Vom iPhone hochladen', value: 'upload', action: () => picker.click() });
+      if (state.clip) buttons.unshift({ label: `Einfügen (${state.clip.n})`, value: 'paste', kind: 'primary' });
+    }
+    buttons.push({ label: 'Aktualisieren', value: 'reload' });
+    const v = await sheet({ title: state.filesPath || 'Dieser PC', buttons });
+    if (v === 'search') { state.query = ''; renderFiles(); const inp = state.filesBody.querySelector('.search'); if (inp) inp.focus(); }
+    if (v === 'select') { state.sel = new Set(); renderFiles(); }
+    if (v === 'paste') paste(state.filesPath);
+    if (v === 'reload') loadFiles(state.filesPath);
+    if (v === 'folder' || v === 'text') {
+      const folder = v === 'folder';
+      const f = await form(folder ? 'Neuer Ordner' : 'Neue Textdatei', [{ name: 'name', label: 'Name', value: folder ? 'Neuer Ordner' : 'Neues Textdokument.txt' }], 'Erstellen');
+      if (f && f.name) { await api(folder ? 'files/mkdir' : 'files/newfile', { dir: state.filesPath, name: f.name, unique: true }); loadFiles(state.filesPath); }
+    }
+  }), 'Mehr');
+  const body = openView('Dateien', { action: [pasteBtn, more] });
   state.filesBody = h('div');
-  body.append(picker, state.filesBody);
+  body.append(state.filesBody);
+  state.viewCleanup = () => picker.remove();
   loadFiles(path);
 }
 
 async function loadFiles(path) {
   const box = state.filesBody;
-  box.replaceChildren(empty('Lade …'));
+  if (!state.files || state.files.path !== path) box.replaceChildren(empty('Lade …'));
   let d;
   try {
     d = await api('files/list?path=' + encodeURIComponent(path));
@@ -398,47 +560,137 @@ async function loadFiles(path) {
     box.replaceChildren(empty(e.message), row('up', 'Zurück zu „Dieser PC“', '', () => loadFiles('')));
     return;
   }
+  if (state.files && state.files.path !== d.path) { state.sel = null; state.query = null; }
+  state.files = d;
   state.filesPath = d.path;
-  $('#view-title').textContent = d.path ? d.path.split(/[\\/]/).filter(Boolean).pop() || d.path : 'Dieser PC';
-  const rows = [];
-  if (d.path) {
-    rows.push(h('div', { class: 'path' }, d.path));
-    rows.push(row('up', '..', 'Übergeordneter Ordner', () => loadFiles(d.parent || '')));
-  }
-  if (!d.items.length) rows.push(empty('Ordner ist leer'));
-  for (const it of d.items) {
-    if (!d.path) { rows.push(row('drive', it.name, 'Laufwerk', () => loadFiles(it.path), { cls: 'is-dir' })); continue; }
-    rows.push(it.dir
-      ? row('folder', it.name, fmtDate(it.mtime), () => loadFiles(it.path), { cls: 'is-dir', onLong: () => itemMenu(it) })
-      : row('file', it.name, `${fmtBytes(it.size)} · ${fmtDate(it.mtime)}`, () => itemMenu(it), { onLong: () => itemMenu(it) }));
-  }
-  box.replaceChildren(...rows);
+  renderFiles();
   $('#view-body').scrollTop = 0;
 }
 
-const itemMenu = safe(async (it) => {
-  const buttons = [{ label: 'Auf dem PC öffnen', value: 'open', kind: it.dir ? 'primary' : '' }];
-  if (!it.dir) buttons.unshift({ label: 'Aufs iPhone laden', value: 'dl', kind: 'primary' });
-  buttons.push({ label: 'Umbenennen', value: 'ren' }, { label: 'Löschen', value: 'del', kind: 'danger' });
-  const v = await sheet({ title: it.name, text: it.dir ? 'Ordner' : fmtBytes(it.size), buttons });
-  if (v === 'dl') return download(it);
-  if (v === 'open') {
-    await api('files/open', { path: it.path });
-    toast('Auf dem PC geöffnet');
-    if (state.info.screen) { await sleep(700); viewScreen(); }
-    return;
+function renderFiles() {
+  const d = state.files, box = state.filesBody;
+  if (!d || !box) return;
+  const paste = document.querySelector('.paste-btn');
+  if (paste) paste.classList.toggle('hidden', !(state.clip && d.path));
+  $('#view-title').textContent = d.path ? d.path.split(/[\\/]/).filter(Boolean).pop() || d.path : 'Dieser PC';
+  const rows = [];
+  if (state.query !== null) {
+    const inp = h('input', { class: 'input search', type: 'search', placeholder: 'In diesem Ordner suchen', autocapitalize: 'off', autocorrect: 'off' });
+    inp.value = state.query;
+    inp.addEventListener('input', () => { state.query = inp.value; renderList(); });
+    rows.push(inp);
   }
+  const list = h('div');
+  rows.push(list);
+  box.replaceChildren(...rows);
+
+  function renderList() {
+    const out = [];
+    const q = (state.query || '').toLowerCase();
+    const items = d.items.filter((it) => !q || it.name.toLowerCase().includes(q));
+    if (!d.path) {
+      const folders = (state.info.folders && Object.entries(state.info.folders)) || [];
+      if (folders.length && !q) {
+        out.push(h('div', { class: 'section' }, 'Schnellzugriff'));
+        for (const [k, p] of folders) out.push(row(fileIcon({ path: p, dir: true, name: FOLDER_NAMES[k] }), FOLDER_NAMES[k] || k, p, () => loadFiles(p), { cls: 'is-dir' }));
+        out.push(h('div', { class: 'section' }, 'Laufwerke'));
+      }
+      for (const it of items) out.push(row(h('span', { class: 'row-wi' }, iconImg(sysSrc('drive'), () => h('span', { class: 'ft ft-drive', html: svg('drive') }))), it.name, 'Lokaler Datenträger', () => loadFiles(it.path), { cls: 'is-dir' }));
+    } else {
+      if (!q) {
+        out.push(h('div', { class: 'path' }, d.path));
+        out.push(row('up', '..', 'Übergeordneter Ordner', () => loadFiles(d.parent || '')));
+      }
+      if (!items.length) out.push(empty(q ? 'Nichts gefunden' : 'Ordner ist leer'));
+      for (const it of items) {
+        const sel = state.sel;
+        const picked = sel && sel.has(it.path);
+        const check = sel ? h('span', { class: 'check' + (picked ? ' on' : ''), html: picked ? svg('check') : '' }) : null;
+        const sub = it.dir ? fmtDate(it.mtime) : `${fmtBytes(it.size)} · ${fmtDate(it.mtime)}`;
+        const tap = sel
+          ? () => { sel.has(it.path) ? sel.delete(it.path) : sel.add(it.path); renderList(); }
+          : it.dir ? () => loadFiles(it.path) : () => itemMenu(it);
+        out.push(row(fileIcon(it), it.name, sub, tap, { cls: (it.dir ? 'is-dir' : '') + (picked ? ' picked' : ''), trailing: check, onLong: sel ? null : () => itemMenu(it) }));
+      }
+    }
+    list.replaceChildren(...out);
+    renderSelBar();
+  }
+
+  function renderSelBar() {
+    const old = document.querySelector('.sel-bar');
+    if (old) old.remove();
+    if (!state.sel) return;
+    const picked = d.items.filter((it) => state.sel.has(it.path));
+    const n = picked.length;
+    const bar = h('div', { class: 'sel-bar' },
+      h('span', { class: 'sel-count' }, `${n} ausgewählt`),
+      h('button', { class: 'kbtn', disabled: !n, onclick: () => { setClip(picked, false); state.sel = null; renderFiles(); } }, 'Kopieren'),
+      h('button', { class: 'kbtn', disabled: !n, onclick: () => { setClip(picked, true); state.sel = null; renderFiles(); } }, 'Ausschneiden'),
+      h('button', { class: 'kbtn danger', disabled: !n, onclick: safe(async () => {
+        if (!(await confirmDelete(n === 1 ? `„${picked[0].name}“` : `${n} Elemente`))) return;
+        for (const it of picked) await api('files/delete', { path: it.path, trash: true });
+        state.sel = null;
+        toast(state.info.windows ? 'In den Papierkorb verschoben' : 'Gelöscht');
+        refreshAfterChange();
+      }) }, 'Löschen'),
+      h('button', { class: 'kbtn', onclick: () => { state.sel = null; renderFiles(); } }, 'Fertig'));
+    $('#view-body').append(bar);
+  }
+  renderList();
+}
+
+const confirmDelete = (what) => state.info.windows
+  ? confirmSheet('In den Papierkorb?', `${what} wird in den Papierkorb verschoben.`, 'Löschen', true)
+  : confirmSheet('Löschen?', `${what} wird endgültig gelöscht.`, 'Löschen', true);
+
+// Antippen auf dem Desktop: Ordner zeigen, alles andere auf dem PC oeffnen
+const openItem = safe(async (it) => {
+  if (it.dir) {
+    if (filesOpen()) return loadFiles(it.path);
+    return viewFiles(it.path);
+  }
+  await api('files/open', { path: it.path });
+  toast('Geöffnet: ' + (it.label || it.name));
+  if (state.info.screen) { await sleep(700); viewScreen(); }
+});
+
+const itemMenu = safe(async (it) => {
+  const buttons = [{ label: it.dir ? 'Öffnen' : 'Auf dem PC öffnen', value: 'open', kind: 'primary' }];
+  if (it.dir) buttons.push({ label: 'Auf dem PC im Explorer öffnen', value: 'pcopen' });
+  else buttons.push({ label: 'Aufs iPhone laden', value: 'dl' });
+  buttons.push({ label: 'Kopieren', value: 'copy' }, { label: 'Ausschneiden', value: 'cut' },
+    { label: 'Umbenennen', value: 'ren' }, { label: 'Eigenschaften', value: 'info' },
+    { label: 'Löschen', value: 'del', kind: 'danger' });
+  const v = await sheet({ title: it.label || it.name, buttons });
+  if (v === 'open') return openItem(it);
+  if (v === 'pcopen') {
+    await api('files/open', { path: it.path });
+    toast('Im Explorer geöffnet');
+    if (state.info.screen) { await sleep(700); viewScreen(); }
+  }
+  if (v === 'dl') return download(it);
+  if (v === 'copy' || v === 'cut') setClip([it], v === 'cut');
   if (v === 'ren') {
     const f = await form('Umbenennen', [{ name: 'name', label: 'Neuer Name', value: it.name }]);
-    if (f && f.name && f.name !== it.name) { await api('files/rename', { path: it.path, name: f.name }); loadFiles(state.filesPath); }
+    if (f && f.name && f.name !== it.name) { await api('files/rename', { path: it.path, name: f.name }); refreshAfterChange(); }
   }
-  if (v === 'del') {
-    const what = it.dir ? `Ordner „${it.name}“ wird mit allem Inhalt endgültig gelöscht.` : `„${it.name}“ wird endgültig gelöscht.`;
-    if (await confirmSheet('Löschen?', what, 'Löschen', true)) {
-      await api('files/delete', { path: it.path });
-      toast('Gelöscht');
-      loadFiles(state.filesPath);
-    }
+  if (v === 'info') {
+    const ext = it.dir ? '' : extOf(it.name);
+    await sheet({
+      title: it.name,
+      content: h('div', { class: 'card props' },
+        kv('Typ', it.dir ? 'Dateiordner' : ext ? `${ext.slice(1).toUpperCase()}-Datei` : 'Datei'),
+        it.dir ? null : kv('Größe', fmtBytes(it.size)),
+        kv('Geändert', fmtDate(it.mtime)),
+        kv('Ort', it.path.replace(/[\\/][^\\/]*$/, ''))),
+      cancel: 'Schließen',
+    });
+  }
+  if (v === 'del' && (await confirmDelete(`„${it.name}“`))) {
+    await api('files/delete', { path: it.path, trash: true });
+    toast(state.info.windows ? 'In den Papierkorb verschoben' : 'Gelöscht');
+    refreshAfterChange();
   }
 });
 
@@ -489,19 +741,12 @@ function uploadFile(dir, file, onProgress) {
   });
 }
 
-async function uploadAll(files) {
-  const dir = state.filesPath;
+async function uploadAll(files, dir) {
   for (let i = 0; i < files.length; i++) {
     await uploadFile(dir, files[i], (p) => toast(`Hochladen ${i + 1}/${files.length}: ${Math.round(p * 100)} %`, false, 600000));
   }
-  toast(files.length === 1 ? 'Hochgeladen' : `${files.length} Dateien hochgeladen`);
-  loadFiles(dir);
-}
-
-async function mkdir() {
-  if (!state.filesPath) return toast('Erst einen Ordner öffnen');
-  const f = await form('Neuer Ordner', [{ name: 'name', label: 'Ordnername' }], 'Erstellen');
-  if (f && f.name) { await api('files/mkdir', { dir: state.filesPath, name: f.name }); loadFiles(state.filesPath); }
+  toast(files.length === 1 ? `Hochgeladen: ${files[0].name}` : `${files.length} Dateien hochgeladen`);
+  refreshAfterChange();
 }
 
 /* Terminal */
@@ -1060,7 +1305,7 @@ function viewScreen() {
 }
 
 /* Einstellungen */
-const kv = (k, v) => h('div', { class: 'kv' }, h('span', { class: 'muted' }, k), h('span', {}, v));
+function kv(k, v) { return h('div', { class: 'kv' }, h('span', { class: 'muted' }, k), h('span', {}, v)); }
 
 function viewSettings() {
   const i = state.info;
@@ -1107,6 +1352,8 @@ function fitViewport() {
 
 if (NATIVE) document.body.classList.add('native');
 buildKeypad();
+const homePicker = uploadPicker(() => state.desktop && state.desktop.dir);
+$('#home-add').addEventListener('click', () => newMenu(state.desktop && state.desktop.dir, homePicker));
 $('#view-back').addEventListener('click', () => closeView());
 $('#retry').addEventListener('click', boot);
 document.addEventListener('visibilitychange', () => {

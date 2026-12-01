@@ -45,15 +45,18 @@
 
 <main id="home" class="screen home hidden">
   <header class="home-head">
-    <div id="home-name" class="home-name"></div>
-    <div id="home-os" class="muted small"></div>
+    <div class="home-title">
+      <div id="home-name" class="home-name"></div>
+      <div id="home-os" class="home-os"></div>
+    </div>
+    <button id="home-add" class="home-add" aria-label="Neu"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
   </header>
   <div class="pills">
     <span class="pill">CPU <b id="stat-cpu">–</b></span>
     <span class="pill">RAM <b id="stat-ram">–</b></span>
     <span class="pill" id="stat-up"></span>
   </div>
-  <div id="home-grid" class="grid"></div>
+  <div id="home-grid" class="grid dk-grid"></div>
   <nav id="dock" class="dock"></nav>
 </main>
 

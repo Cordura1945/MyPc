@@ -37,7 +37,7 @@ try:  # Bildschirmansicht (in der .exe enthalten; ohne Pillow ist sie nur abgesc
 except ImportError:  # pragma: no cover
     Image = ImageGrab = None
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 IS_WIN = os.name == "nt"
 DEFAULT_PORT = 8765
 JSON_LIMIT = 1_000_000
@@ -427,6 +427,310 @@ def desktop_dir() -> str:
     return str(d if d.is_dir() else Path.home())
 
 
+# --------------------------------------------------------------------------
+# Windows-Shell: Ordner, Desktop, echte Icons, Hintergrundbild, Papierkorb
+# --------------------------------------------------------------------------
+
+DOWNLOADS_GUID = "{374DE290-123F-4565-9164-39C4925E467B}"
+HIDDEN_NAMES = {"desktop.ini", "thumbs.db"}
+# Icons fuer MyPC-Funktionen: echte Windows-Programme bzw. Dateitypen
+SYS_ICONS = {
+    "screen": r"%WINDIR%\System32\mstsc.exe",
+    "taskmgr": r"%WINDIR%\System32\Taskmgr.exe",
+    "settings": r"%WINDIR%\System32\control.exe",
+    "explorer": r"%WINDIR%\explorer.exe",
+    "terminal": r"%WINDIR%\System32\WindowsPowerShell\v1.0\powershell.exe",
+    "actions": ".ps1",
+    "power": r"%WINDIR%\System32\shell32.dll,27",
+    "trash": "stock:31",
+    "trash-full": "stock:32",
+    "drive": "stock:8",
+}
+
+
+def _guid(text: str):
+    import ctypes
+    import uuid
+    from ctypes import wintypes
+
+    class GUID(ctypes.Structure):
+        _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD), ("Data3", wintypes.WORD),
+                    ("Data4", ctypes.c_ubyte * 8)]
+    u = uuid.UUID(text)
+    return GUID(u.time_low, u.time_mid, u.time_hi_version, (ctypes.c_ubyte * 8)(*u.bytes[8:]))
+
+
+def _csidl(csidl: int) -> str | None:
+    import ctypes
+    buf = ctypes.create_unicode_buffer(260)
+    if ctypes.windll.shell32.SHGetFolderPathW(None, csidl, None, 0, buf) == 0 and buf.value:
+        return buf.value
+    return None
+
+
+def _known_folder(guid_text: str) -> str | None:
+    import ctypes
+    path = ctypes.c_wchar_p()
+    if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(_guid(guid_text)), 0, None, ctypes.byref(path)) != 0:
+        return None
+    try:
+        return path.value
+    finally:
+        ctypes.windll.ole32.CoTaskMemFree(path)
+
+
+def user_folders() -> dict:
+    """Schnellzugriff wie im Explorer."""
+    home = Path.home()
+    if IS_WIN:
+        f = {"desktop": desktop_dir(), "documents": _csidl(0x05),
+             "downloads": _known_folder(DOWNLOADS_GUID), "pictures": _csidl(0x27)}
+    else:
+        f = {"desktop": desktop_dir(), "documents": str(home / "Documents"),
+             "downloads": str(home / "Downloads"), "pictures": str(home / "Pictures")}
+    return {k: v for k, v in f.items() if v and os.path.isdir(v)}
+
+
+def list_desktop() -> list[dict]:
+    """Inhalt des Windows-Desktops (eigener + oeffentlicher), ohne versteckte Dateien."""
+    dirs = [desktop_dir()]
+    if IS_WIN:
+        public = _csidl(0x19)
+        if public and os.path.isdir(public) and public not in dirs:
+            dirs.append(public)
+    items = []
+    for d in dirs:
+        try:
+            entries = list(os.scandir(d))
+        except OSError:
+            continue
+        for e in entries:
+            if e.name.lower() in HIDDEN_NAMES or e.name.startswith("."):
+                continue
+            try:
+                st = e.stat()
+                if IS_WIN and getattr(st, "st_file_attributes", 0) & 0x6:  # versteckt oder System
+                    continue
+                is_dir = e.is_dir()
+            except OSError:
+                continue
+            stem, ext = os.path.splitext(e.name)
+            items.append({"name": e.name, "label": e.name if is_dir else (stem or e.name), "path": e.path,
+                          "dir": is_dir, "ext": "" if is_dir else ext.lower(),
+                          "size": None if is_dir else st.st_size, "mtime": int(st.st_mtime)})
+    items.sort(key=lambda i: (not i["dir"], i["label"].lower()))
+    return items
+
+
+def _win_icon_image(source: str):
+    """Echtes Shell-Icon (wie im Explorer) als RGBA-Bild, moeglichst gross (bis 256 px)."""
+    import ctypes
+    from ctypes import wintypes
+    shell32, user32, gdi32, ole32 = (ctypes.windll.shell32, ctypes.windll.user32,
+                                     ctypes.windll.gdi32, ctypes.windll.ole32)
+    ole32.CoInitializeEx(None, 2)
+    HRESULT = ctypes.c_long
+
+    class SHFILEINFOW(ctypes.Structure):
+        _fields_ = [("hIcon", wintypes.HANDLE), ("iIcon", ctypes.c_int), ("dwAttributes", wintypes.DWORD),
+                    ("szDisplayName", ctypes.c_wchar * 260), ("szTypeName", ctypes.c_wchar * 80)]
+
+    class SHSTOCKICONINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("hIcon", wintypes.HANDLE), ("iSysImageIndex", ctypes.c_int),
+                    ("iIcon", ctypes.c_int), ("szPath", ctypes.c_wchar * 260)]
+
+    hicon = ctypes.c_void_p()
+    if "," in source and source.lower().split(",")[0].endswith((".dll", ".exe")):
+        # Icon aus einer Ressource, z. B. shell32.dll,27
+        file, idx = source.rsplit(",", 1)
+        user32.PrivateExtractIconsW.argtypes = [wintypes.LPCWSTR, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                                ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                                                wintypes.UINT, wintypes.UINT]
+        user32.PrivateExtractIconsW(os.path.expandvars(file), int(idx), 256, 256, ctypes.byref(hicon), None, 1, 0)
+    else:
+        if source.startswith("stock:"):
+            sii = SHSTOCKICONINFO()
+            sii.cbSize = ctypes.sizeof(SHSTOCKICONINFO)
+            if shell32.SHGetStockIconInfo(int(source[6:]), 0x4000, ctypes.byref(sii)) != 0:
+                raise OSError("kein Standard-Icon")
+            index = sii.iSysImageIndex
+        else:
+            info = SHFILEINFOW()
+            flags, attrs, target = 0x4000, 0, source          # SHGFI_SYSICONINDEX
+            if source.startswith("."):                        # nur Dateityp, keine echte Datei
+                flags, attrs, target = 0x4000 | 0x10, 0x80, "datei" + source
+            shell32.SHGetFileInfoW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p,
+                                               wintypes.UINT, wintypes.UINT]
+            shell32.SHGetFileInfoW.restype = ctypes.c_size_t
+            if not shell32.SHGetFileInfoW(target, attrs, ctypes.byref(info), ctypes.sizeof(info), flags):
+                raise OSError("kein Icon")
+            index = info.iIcon
+        images = ctypes.c_void_p()
+        iid = _guid("{46EB5926-582E-4017-9FDF-E8998DAA0950}")    # IImageList
+        if shell32.SHGetImageList(4, ctypes.byref(iid), ctypes.byref(images)) != 0:   # SHIL_JUMBO
+            raise OSError("keine Icon-Liste")
+        vtbl = ctypes.cast(images, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        get_icon = ctypes.WINFUNCTYPE(HRESULT, ctypes.c_void_p, ctypes.c_int, ctypes.c_uint,
+                                      ctypes.POINTER(ctypes.c_void_p))(vtbl[10])
+        release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vtbl[2])
+        try:
+            get_icon(images, index, 0x1, ctypes.byref(hicon))   # ILD_TRANSPARENT
+        finally:
+            release(images)
+    if not hicon.value:
+        raise OSError("Icon nicht lesbar")
+
+    class ICONINFO(ctypes.Structure):
+        _fields_ = [("fIcon", wintypes.BOOL), ("xHotspot", wintypes.DWORD), ("yHotspot", wintypes.DWORD),
+                    ("hbmMask", ctypes.c_void_p), ("hbmColor", ctypes.c_void_p)]
+
+    class BITMAP(ctypes.Structure):
+        _fields_ = [("bmType", wintypes.LONG), ("bmWidth", wintypes.LONG), ("bmHeight", wintypes.LONG),
+                    ("bmWidthBytes", wintypes.LONG), ("bmPlanes", wintypes.WORD), ("bmBitsPixel", wintypes.WORD),
+                    ("bmBits", ctypes.c_void_p)]
+
+    class BITMAPINFOHEADER(ctypes.Structure):
+        _fields_ = [("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG), ("biHeight", wintypes.LONG),
+                    ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+                    ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", wintypes.LONG),
+                    ("biYPelsPerMeter", wintypes.LONG), ("biClrUsed", wintypes.DWORD),
+                    ("biClrImportant", wintypes.DWORD)]
+
+    user32.GetDC.restype = ctypes.c_void_p
+    user32.ReleaseDC.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    gdi32.GetDIBits.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT, wintypes.UINT,
+                                ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT]
+    gdi32.GetObjectW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
+    gdi32.DeleteObject.argtypes = [ctypes.c_void_p]
+    user32.GetIconInfo.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    user32.DestroyIcon.argtypes = [ctypes.c_void_p]
+    ii = ICONINFO()
+    try:
+        if not user32.GetIconInfo(hicon, ctypes.byref(ii)) or not ii.hbmColor:
+            raise OSError("Icon ohne Farbbild")
+        bm = BITMAP()
+        gdi32.GetObjectW(ii.hbmColor, ctypes.sizeof(bm), ctypes.byref(bm))
+        w, h = bm.bmWidth, bm.bmHeight
+
+        def bits(hbm) -> bytes:
+            bih = BITMAPINFOHEADER(40, w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
+            buf = ctypes.create_string_buffer(w * h * 4)
+            hdc = user32.GetDC(None)
+            try:
+                gdi32.GetDIBits(hdc, hbm, 0, h, buf, ctypes.byref(bih), 0)
+            finally:
+                user32.ReleaseDC(None, hdc)
+            return buf.raw
+
+        img = Image.frombuffer("RGBA", (w, h), bits(ii.hbmColor), "raw", "BGRA", 0, 1).copy()
+        if img.getchannel("A").getextrema()[1] == 0:     # altes Icon ohne Alphakanal -> Maske verwenden
+            mask = Image.frombuffer("RGBA", (w, h), bits(ii.hbmMask), "raw", "BGRA", 0, 1).convert("L")
+            img.putalpha(mask.point(lambda v: 0 if v else 255))
+    finally:
+        if ii.hbmColor:
+            gdi32.DeleteObject(ii.hbmColor)
+        if ii.hbmMask:
+            gdi32.DeleteObject(ii.hbmMask)
+        user32.DestroyIcon(hicon)
+    # Ohne 256er-Version zeichnet Windows das kleine Icon oben links in die grosse Flaeche
+    box = img.getbbox()
+    if box and box[2] <= 64 and box[3] <= 64:
+        side = max(32, box[2], box[3])
+        img = img.crop((0, 0, side, side))
+    return img
+
+
+class Shell:
+    """Icons, Hintergrundbild, Papierkorb. Fuer Tests ersetzbar (icon/wallpaper)."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.cache: dict = {}
+        self.icon = _win_icon_image if (IS_WIN and Image is not None) else None
+        self.wallpaper = self._win_wallpaper if (IS_WIN and Image is not None) else None
+
+    def icon_png(self, source: str, size: int, key: str) -> bytes:
+        ck = (key, size)
+        with self.lock:
+            if ck in self.cache:
+                return self.cache[ck]
+            img = self.icon(source)
+        if img.width != size:
+            img = img.resize((size, size), Image.LANCZOS)
+        buf = io.BytesIO()
+        img.save(buf, "PNG", optimize=True)
+        data = buf.getvalue()
+        with self.lock:
+            if len(self.cache) > 600:
+                self.cache.clear()
+            self.cache[ck] = data
+        return data
+
+    @staticmethod
+    def _win_wallpaper():
+        import ctypes
+        buf = ctypes.create_unicode_buffer(520)
+        ctypes.windll.user32.SystemParametersInfoW(0x73, 520, buf, 0)   # SPI_GETDESKWALLPAPER
+        if buf.value and os.path.isfile(buf.value):
+            return Image.open(buf.value)
+        try:  # einfarbiger Hintergrund
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Colors") as k:
+                r, g, b = (int(v) for v in winreg.QueryValueEx(k, "Background")[0].split())
+            return Image.new("RGB", (16, 16), (r, g, b))
+        except (OSError, ValueError):
+            return None
+
+
+def win_recycle(path: str) -> None:
+    """In den Papierkorb statt endgueltig loeschen."""
+    import ctypes
+    from ctypes import wintypes
+
+    class SHFILEOPSTRUCTW(ctypes.Structure):
+        _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT), ("pFrom", wintypes.LPCWSTR),
+                    ("pTo", wintypes.LPCWSTR), ("fFlags", ctypes.c_ushort), ("fAnyOperationsAborted", wintypes.BOOL),
+                    ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", wintypes.LPCWSTR)]
+    # FO_DELETE mit FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
+    op = SHFILEOPSTRUCTW(None, 3, path + "\0", None, 0x40 | 0x10 | 0x4 | 0x400, False, None, None)
+    rc = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
+    if rc != 0 or op.fAnyOperationsAborted:
+        raise ApiError(400, f"Papierkorb fehlgeschlagen (Code {rc})")
+
+
+def win_trash_info() -> dict | None:
+    import ctypes
+    from ctypes import wintypes
+    for pack in (0, 1):  # Strukturgroesse je nach Windows-Version
+        fields = {"_fields_": [("cbSize", wintypes.DWORD), ("i64Size", ctypes.c_longlong),
+                               ("i64NumItems", ctypes.c_longlong)]}
+        if pack:
+            fields["_pack_"] = 1
+        Info = type("SHQUERYRBINFO", (ctypes.Structure,), fields)
+        info = Info(ctypes.sizeof(Info), 0, 0)
+        if ctypes.windll.shell32.SHQueryRecycleBinW(None, ctypes.byref(info)) == 0:
+            return {"count": int(info.i64NumItems), "size": int(info.i64Size)}
+    return None
+
+
+def unique_target(folder: str, name: str, suffix: str = " - Kopie") -> str:
+    """Windows-Stil: 'Datei - Kopie.txt', 'Datei - Kopie (2).txt' bzw. 'Neuer Ordner (2)'."""
+    target = os.path.join(folder, name)
+    if not os.path.lexists(target):
+        return target
+    stem, ext = os.path.splitext(name)
+    if os.path.isdir(target) or not ext.strip("."):
+        stem, ext = name, ""
+    base = stem + suffix
+    n = 1
+    while True:
+        cand = f"{base}{ext}" if (n == 1 and suffix) else f"{base} ({n + (0 if suffix else 1)}){ext}"
+        target = os.path.join(folder, cand)
+        if not os.path.lexists(target):
+            return target
+        n += 1
+
+
 def drive_roots() -> list[str]:
     if IS_WIN:
         import ctypes
@@ -761,6 +1065,7 @@ class App:
         self.cpu.start()
         self.startmenu = StartMenu()
         self.screen = Screen()
+        self.shell = Shell()
         self.web = web_dir()
 
     # Dateisystem ----------------------------------------------------------
@@ -860,7 +1165,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             allowed = self.app.config["allowed_tailscale_users"]
             if allowed and self.headers.get("Tailscale-User-Login") not in allowed:
                 raise ApiError(403, "Tailscale-Benutzer nicht erlaubt")
-            if self.headers.get("X-MyPC") != "1":  # CSRF-Schutz
+            # CSRF-Schutz; reine Bild-Abrufe (Icons, Hintergrund) duerfen als <img> laden,
+            # das Cookie (SameSite=Strict) schuetzt sie trotzdem vor fremden Seiten
+            if self.headers.get("X-MyPC") != "1" and not (method == "GET" and url.path in IMAGE_ROUTES):
                 raise ApiError(403, "Fehlender Header")
             query = dict(urllib.parse.parse_qsl(url.query))
             route = ROUTES.get((method, url.path))
@@ -949,7 +1256,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "windows": IS_WIN,
             "screen": self.app.screen.available,
             "desktop": desktop_dir(),
+            "folders": self.allowed_folders(),
+            "icons": self.app.shell.icon is not None,
         })
+
+    def allowed_folders(self) -> dict:
+        """Schnellzugriff nur mit Ordnern, die auch freigegeben sind."""
+        out = {}
+        for k, v in user_folders().items():
+            try:
+                self.app.safe_path(v)
+                out[k] = v
+            except ApiError:
+                continue
+        return out
 
     def api_status(self, q):
         disks = []
@@ -1137,12 +1457,57 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def api_files_mkdir(self, q):
         d = self.read_json()
         folder = self.app.safe_path(d.get("dir"))
-        target = os.path.join(folder, clean_name(d.get("name")))
+        name = clean_name(d.get("name"))
+        target = unique_target(folder, name, "") if d.get("unique") else os.path.join(folder, name)
         try:
             os.mkdir(target)
         except FileExistsError:
             raise ApiError(409, "Existiert bereits")
         self.send_json({"ok": True, "path": target})
+
+    def api_files_newfile(self, q):
+        d = self.read_json()
+        folder = self.app.safe_path(d.get("dir"))
+        target = unique_target(folder, clean_name(d.get("name")), "")
+        with open(target, "x", encoding="utf-8"):
+            pass
+        self.audit(f"Neue Datei: {target}")
+        self.send_json({"ok": True, "path": target})
+
+    def api_files_copy(self, q):
+        d = self.read_json()
+        paths, move = d.get("paths"), bool(d.get("move"))
+        if not isinstance(paths, list) or not paths or len(paths) > 500:
+            raise ApiError(400, "Keine Dateien angegeben")
+        dest = self.app.safe_path(d.get("dest"))
+        if not os.path.isdir(dest):
+            raise ApiError(404, "Zielordner nicht gefunden")
+        nd = os.path.normcase(dest)
+        done = []
+        try:
+            for raw in paths:
+                src = self.app.safe_path(raw)
+                if not os.path.lexists(src):
+                    raise ApiError(404, f"Nicht gefunden: {os.path.basename(raw)}")
+                if self.app.is_root(src):
+                    raise ApiError(400, "Laufwerke koennen nicht kopiert werden")
+                ns = os.path.normcase(src)
+                if os.path.isdir(src) and (nd == ns or nd.startswith(ns.rstrip(os.sep) + os.sep)):
+                    raise ApiError(400, "Ein Ordner kann nicht in sich selbst kopiert werden")
+                if move and os.path.normcase(os.path.dirname(src)) == nd:
+                    continue
+                target = unique_target(dest, os.path.basename(src))
+                if move:
+                    shutil.move(src, target)
+                elif os.path.isdir(src) and not os.path.islink(src):
+                    shutil.copytree(src, target, symlinks=True)
+                else:
+                    shutil.copy2(src, target)
+                done.append(target)
+        except OSError as e:
+            raise ApiError(400, f"Fehler: {e}")
+        self.audit(f"{'Verschoben' if move else 'Kopiert'}: {len(done)} nach {dest}")
+        self.send_json({"ok": True, "paths": done})
 
     def api_files_rename(self, q):
         d = self.read_json()
@@ -1203,11 +1568,93 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.app.screen.input(self.read_json().get("events"))
         self.send_json({"ok": True})
 
+    # Desktop, Icons, Hintergrund, Papierkorb --------------------------------
+    def api_desktop(self, q):
+        items = []
+        for it in list_desktop():
+            try:
+                self.app.safe_path(it["path"])
+                items.append(it)
+            except ApiError:
+                continue
+        self.send_json({"dir": desktop_dir(), "items": items, "trash": win_trash_info() if IS_WIN else None})
+
+    def api_icon(self, q):
+        shell = self.app.shell
+        if shell.icon is None:
+            raise ApiError(501, "Icons nur unter Windows")
+        try:
+            size = max(16, min(256, int(q.get("s", 96))))
+        except ValueError:
+            raise ApiError(400, "Ungueltige Groesse")
+        if q.get("sys"):
+            source = SYS_ICONS.get(q["sys"])
+            if not source:
+                raise ApiError(404, "Unbekanntes Icon")
+            if not source.startswith((".", "stock:")):
+                source = os.path.expandvars(source)
+                if not os.path.exists(source.rsplit(",", 1)[0] if source.lower().count(".dll,") else source):
+                    raise ApiError(404, "Programm nicht vorhanden")
+            key = "sys:" + q["sys"]
+        elif q.get("app"):
+            entry = next((a for a in self.app.config["apps"] if a["id"] == q["app"]), None)
+            if not entry or not entry.get("path"):
+                raise ApiError(404, "Kein Icon")
+            source = shutil.which(entry["path"]) or entry["path"]
+            key = "app:" + source
+        else:
+            source = self.app.safe_path(q.get("path"))
+            if not os.path.lexists(source):
+                raise ApiError(404, "Nicht gefunden")
+            ext = os.path.splitext(source)[1].lower()
+            individual = os.path.isdir(source) or ext in (".exe", ".lnk", ".url", ".ico", ".msi", ".appref-ms")
+            key = f"{source}|{int(os.path.getmtime(source))}" if individual else "ext:" + ext
+        try:
+            data = shell.icon_png(source, size, key)
+        except OSError as e:
+            raise ApiError(404, f"Kein Icon: {e}")
+        self._headers(200, "image/png", len(data), {"Cache-Control": "private, max-age=86400"})
+        self.wfile.write(data)
+
+    def api_wallpaper(self, q):
+        shell = self.app.shell
+        img = shell.wallpaper() if shell.wallpaper else None
+        if img is None:
+            raise ApiError(404, "Kein Hintergrundbild")
+        try:
+            width = max(320, min(2560, int(q.get("w", 1290))))
+        except ValueError:
+            raise ApiError(400, "Ungueltige Breite")
+        img = img.convert("RGB")
+        if img.width > width:
+            img = img.resize((width, max(1, round(img.height * width / img.width))), Image.LANCZOS)
+        buf = io.BytesIO()
+        img.save(buf, "JPEG", quality=85)
+        data = buf.getvalue()
+        self._headers(200, "image/jpeg", len(data), {"Cache-Control": "private, max-age=600"})
+        self.wfile.write(data)
+
+    def api_trash(self, q):
+        self.send_json({"trash": win_trash_info() if IS_WIN else None})
+
+    def api_trash_empty(self, q):
+        if not IS_WIN:
+            raise ApiError(501, "Nur unter Windows")
+        import ctypes
+        rc = ctypes.windll.shell32.SHEmptyRecycleBinW(None, None, 0x7)  # ohne Rueckfrage, Fortschritt, Ton
+        if rc not in (0, 0x8000FFFF - 0x100000000):  # E_UNEXPECTED = schon leer
+            raise ApiError(400, f"Leeren fehlgeschlagen (Code {rc})")
+        self.audit("Papierkorb geleert")
+        self.send_json({"ok": True, "trash": win_trash_info()})
+
     def api_files_delete(self, q):
-        path = self.app.safe_path(self.read_json().get("path"))
+        d = self.read_json()
+        path = self.app.safe_path(d.get("path"))
         if self.app.is_root(path):
             raise ApiError(400, "Laufwerk kann nicht geloescht werden")
-        if os.path.isdir(path) and not os.path.islink(path):
+        if IS_WIN and d.get("trash", True) and os.path.lexists(path):
+            win_recycle(path)
+        elif os.path.isdir(path) and not os.path.islink(path):
             shutil.rmtree(path)
         elif os.path.lexists(path):
             os.remove(path)
@@ -1218,6 +1665,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 H = Handler
+IMAGE_ROUTES = {"/api/icon", "/api/wallpaper"}
 ROUTES = {
     ("POST", "/api/login"): (H.api_login, True),
     ("POST", "/api/logout"): (H.api_logout, True),
@@ -1247,6 +1695,13 @@ ROUTES = {
     ("POST", "/api/files/rename"): (H.api_files_rename, False),
     ("POST", "/api/files/delete"): (H.api_files_delete, False),
     ("POST", "/api/files/open"): (H.api_files_open, False),
+    ("POST", "/api/files/newfile"): (H.api_files_newfile, False),
+    ("POST", "/api/files/copy"): (H.api_files_copy, False),
+    ("GET", "/api/desktop"): (H.api_desktop, False),
+    ("GET", "/api/icon"): (H.api_icon, False),
+    ("GET", "/api/wallpaper"): (H.api_wallpaper, False),
+    ("GET", "/api/trash"): (H.api_trash, False),
+    ("POST", "/api/trash/empty"): (H.api_trash_empty, False),
     ("GET", "/api/screen/frame"): (H.api_screen_frame, False),
     ("POST", "/api/screen/input"): (H.api_screen_input, False),
 }

@@ -210,3 +210,60 @@ svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width:
 .scr-handle svg { width: 18px; height: 18px; }
 body.scr-fullscreen .scr-handle { display: grid; }
 body.scr-fullscreen .scr-bar, body.scr-fullscreen .scr-keys, body.scr-fullscreen .view-head { display: none; }
+
+/* Startbildschirm als Windows-Desktop: echtes Hintergrundbild, echte Icons */
+.home.wall { background-size: cover; background-position: center; }
+.home-head { display: flex; align-items: flex-start; gap: 12px; }
+.home-title { flex: 1; min-width: 0; }
+.home-os { font-size: 13px; color: rgba(255,255,255,.75); text-shadow: 0 1px 3px rgba(0,0,0,.6); }
+.home.wall .home-name { text-shadow: 0 1px 4px rgba(0,0,0,.6); }
+.home.wall .pill { background: rgba(20,24,34,.55); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); color: rgba(255,255,255,.8); }
+.home-add { width: 40px; height: 40px; flex: none; border-radius: 50%; display: grid; place-items: center;
+  background: rgba(20,24,34,.55); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); color: #fff; }
+.grid.dk-grid { gap: 12px 4px; padding-bottom: 8px; }
+.dk { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 2px 4px; border-radius: 6px;
+  min-width: 0; -webkit-touch-callout: none; border: 1px solid transparent; }
+.dk:active { background: rgba(255,255,255,.2); border-color: rgba(255,255,255,.4); }
+.dk-ic { width: 56px; height: 56px; display: grid; place-items: center; }
+.dk-ic .wi { width: 56px; height: 56px; object-fit: contain; filter: drop-shadow(0 2px 3px rgba(0,0,0,.35)); }
+.dk-ic .tile-icon { width: 52px; height: 52px; border-radius: 13px; }
+.dk-ic .tile-icon svg { width: 26px; height: 26px; }
+.dk-ic .ft { width: 52px; height: 52px; }
+.dk-label { font-size: 12px; line-height: 1.2; color: #fff; text-align: center; max-width: 100%; word-break: break-word;
+  text-shadow: 0 1px 2px rgba(0,0,0,.9), 0 0 6px rgba(0,0,0,.55);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+/* Taskleiste */
+.dock { left: 0; right: 0; bottom: 0; border-radius: 0; padding: 8px 18% calc(var(--sb) + 8px);
+  background: rgba(28,30,38,.78); box-shadow: inset 0 1px 0 rgba(255,255,255,.08); }
+.tb { display: grid; place-items: center; height: 52px; border-radius: 8px; }
+.tb:active { background: rgba(255,255,255,.12); }
+.tb .wi { width: 36px; height: 36px; object-fit: contain; }
+.tb .tile-icon { width: 38px; height: 38px; border-radius: 10px; box-shadow: none; }
+.tb .tile-icon svg { width: 22px; height: 22px; }
+.home { padding-bottom: calc(var(--sb) + 84px); }
+/* Ersatz-Symbole nach Dateityp (ohne Windows-Icons) */
+.ft { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 8px; color: #fff; }
+.ft svg { width: 60%; height: 60%; }
+.ft-folder { background: linear-gradient(145deg, #f6c453, #d99a1c); }
+.ft-file { background: linear-gradient(145deg, #9aa3b5, #687184); }
+.ft-img { background: linear-gradient(145deg, #4fc3f7, #1e88e5); }
+.ft-exe { background: linear-gradient(145deg, #7c8cff, #4b55c9); }
+.ft-doc { background: linear-gradient(145deg, #5b9bff, #2a63d4); }
+.ft-sheet { background: linear-gradient(145deg, #45c486, #1f8f57); }
+.ft-zip { background: linear-gradient(145deg, #d6a86b, #a8743a); }
+.ft-media { background: linear-gradient(145deg, #f06292, #c2185b); }
+.ft-drive { background: linear-gradient(145deg, #9aa3b5, #4a5263); }
+/* Dateien */
+.row-wi { width: 36px; height: 36px; flex: none; display: grid; place-items: center; }
+.row-wi .wi { width: 34px; height: 34px; object-fit: contain; }
+.section { padding: 14px 16px 6px; font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .4px; }
+.row.picked { background: rgba(79,209,255,.1); }
+.check { width: 24px; height: 24px; flex: none; border-radius: 50%; border: 2px solid var(--muted); display: grid; place-items: center; }
+.check.on { background: var(--accent); border-color: var(--accent); color: #04121a; }
+.check svg { width: 15px; height: 15px; stroke-width: 3; }
+.sel-bar { position: sticky; bottom: 0; display: flex; gap: 6px; align-items: center; padding: 10px 12px calc(var(--sb) + 10px);
+  background: rgba(17,23,37,.96); border-top: 1px solid var(--line); overflow-x: auto; }
+.sel-count { font-size: 13px; color: var(--muted); margin-right: auto; white-space: nowrap; }
+.kbtn.danger { color: var(--danger); }
+.kbtn:disabled { opacity: .4; }
+.props { margin: 0; }

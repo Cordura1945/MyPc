@@ -47,6 +47,10 @@ Beim Start bootet die App wie ein echter PC: BIOS mit Speichertest und echter Ve
 ---
 
 ## Bedienung
+- **Startbildschirm = dein Windows-Desktop:** mit echtem Hintergrundbild und echten Icons vom PC. Antippen öffnet, Ordner gehen in *Dateien* auf, alles andere startet **auf dem PC**. **Lange drücken** öffnet das Menü wie ein Rechtsklick: Öffnen, Aufs iPhone laden, Kopieren, Ausschneiden, Umbenennen, Eigenschaften, Löschen (in den Papierkorb).
+- **„+“ oben rechts:** Neuer Ordner, Neue Textdatei, Vom iPhone hochladen, Einfügen. Alles landet auf dem Desktop.
+- **Papierkorb:** antippen zeigt den Inhalt und bietet „Papierkorb leeren“.
+- **Dateien wie im Explorer:** Schnellzugriff (Desktop, Dokumente, Downloads, Bilder). Über *⋯* gibt es Suchen, Auswählen (mehrere Dateien kopieren, ausschneiden oder löschen), Neu, Hochladen und Einfügen.
 - **Kachel antippen** startet das Programm. **Lange drücken** öffnet ein Menü (z. B. Kachel entfernen).
 - **Alle Apps:** Liste aller installierten Programme. Mit 📌 heftest du eins an den Startbildschirm.
 - **Dateien:** Laufwerke durchsuchen, aufs iPhone laden (Teilen → „In Dateien sichern“) und vom iPhone hochladen. Lange drücken zum Umbenennen oder Löschen.

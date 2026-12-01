@@ -51,7 +51,7 @@ Beim Start bootet die App wie ein echter PC: BIOS mit Speichertest und echter Ve
 - **Alle Apps:** Liste aller installierten Programme. Mit 📌 heftest du eins an den Startbildschirm.
 - **Dateien:** Laufwerke durchsuchen, aufs iPhone laden (Teilen → „In Dateien sichern“) und vom iPhone hochladen. Lange drücken zum Umbenennen oder Löschen.
 - **Terminal:** PowerShell. Das Verzeichnis bleibt erhalten, Variablen nicht, weil jeder Befehl einzeln läuft. Abbruch nach 120 s.
-- **Bildschirm:** Der PC-Desktop live, gesteuert per Finger. Tippen = Klick, lange drücken = Rechtsklick, ziehen = Maus ziehen, zwei Finger = scrollen, spreizen = zoomen. *Verschieben* bewegt den vergrößerten Ausschnitt. *Tastatur* tippt Text, *Tasten* bietet Sondertasten und Kürzel wie Strg+C oder Alt+Tab. *Sparsam* spart Datenvolumen. Dreht man das iPhone, läuft die Ansicht im Querformat.
+- **Bildschirm:** Der PC-Desktop live, gesteuert per Finger. Tippen = Klick, lange drücken = Rechtsklick, ziehen = Maus ziehen, zwei Finger = scrollen, spreizen = zoomen. *Verschieben* bewegt den vergrößerten Ausschnitt. *Tastatur* tippt Text, *Tasten* bietet Sondertasten und Kürzel wie Strg+C oder Alt+Tab. *Sparsam* spart Datenvolumen. Dreht man das iPhone, läuft die Ansicht im Querformat. *Füllen* nutzt die ganze iPhone-Fläche: Das Bild wird unten bündig ausgerichtet, oben fehlt etwas, das du per *Verschieben* erreichst, und die Ansicht folgt dem Mauszeiger. *Vollbild* blendet die Leiste aus, der Griff am linken Rand holt sie zurück. *Hochladen* legt Dateien vom iPhone direkt auf den Windows-Desktop.
 - **Auf dem PC öffnen:** im Dateimanager eine Datei oder .exe antippen → „Auf dem PC öffnen“. Danach springt die App in die Bildschirmansicht.
 
 ## Grenzen

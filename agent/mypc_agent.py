@@ -37,7 +37,7 @@ try:  # Bildschirmansicht (in der .exe enthalten; ohne Pillow ist sie nur abgesc
 except ImportError:  # pragma: no cover
     Image = ImageGrab = None
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 IS_WIN = os.name == "nt"
 DEFAULT_PORT = 8765
 JSON_LIMIT = 1_000_000
@@ -414,6 +414,17 @@ def kill_process(pid: int) -> None:
             raise ApiError(404, "Prozess nicht gefunden")
         except PermissionError:
             raise ApiError(403, "Keine Berechtigung")
+
+
+def desktop_dir() -> str:
+    """Echter Desktop-Ordner (auch wenn OneDrive ihn umgeleitet hat)."""
+    if IS_WIN:
+        import ctypes
+        buf = ctypes.create_unicode_buffer(260)
+        if ctypes.windll.shell32.SHGetFolderPathW(None, 0x10, None, 0, buf) == 0 and buf.value:
+            return buf.value
+    d = Path.home() / "Desktop"
+    return str(d if d.is_dir() else Path.home())
 
 
 def drive_roots() -> list[str]:
@@ -937,6 +948,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "remote_view_url": self.app.config["remote_view_url"],
             "windows": IS_WIN,
             "screen": self.app.screen.available,
+            "desktop": desktop_dir(),
         })
 
     def api_status(self, q):

@@ -58,6 +58,9 @@ const P = {
   gauge: '<path d="M4 18a8 8 0 1 1 16 0"/><path d="m12 18 4-6"/>',
   close: '<path d="M6 6l12 12M18 6 6 18"/>',
   open: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
+  expand: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
+  fullscreen: '<path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"/><rect x="8" y="8" width="8" height="8" rx="1"/>',
+  chevron: '<path d="m9 5 7 7-7 7"/>',
 };
 const svg = (n) => `<svg viewBox="0 0 24 24">${P[n] || ''}</svg>`;
 
@@ -697,13 +700,23 @@ const SCR_COMBOS = [['Strg+C', 'c', ['ctrl']], ['Strg+V', 'v', ['ctrl']], ['Strg
 const SCR_MODS = [['Strg', 'ctrl'], ['Alt', 'alt'], ['Shift', 'shift'], ['Win', 'win']];
 const CURSOR_SVG = '<svg viewBox="0 0 16 24" class="cur"><path d="M1 1v19l5-5 3.5 7 3-1.5-3.5-7H16z"/></svg>';
 
+function loadPrefs() {
+  try { return JSON.parse(localStorage.getItem('mypc-screen') || '{}'); } catch { return {}; }
+}
+function savePrefs(p) {
+  try { localStorage.setItem('mypc-screen', JSON.stringify(p)); } catch { /* egal */ }
+}
+
 function viewScreen() {
   if (!state.info.screen) {
     openView('Bildschirm').append(empty('Die Bildschirmansicht gibt es nur unter Windows mit MyPC-Agent ab Version 1.1.'));
     return;
   }
+  const prefs = loadPrefs();
   const s = { active: true, sw: 0, sh: 0, z: 1, px: 0, py: 0, base: 1, ww: 0, wh: 0, frameId: '', hand: false,
-    saver: false, mods: new Set(), queue: [], sending: false, url: null, frames: 0, fpsAt: Date.now(), lastErr: 0 };
+    saver: !!prefs.saver, fill: !!prefs.fill, full: !!prefs.full, mods: new Set(), queue: [], sending: false, url: null,
+    frames: 0, fpsAt: Date.now(), lastErr: 0, factor: 1, lat: 0, reqSeq: 0, shownSeq: 0, lastCur: '' };
+  const persist = () => savePrefs({ saver: s.saver, fill: s.fill, full: s.full });
 
   const img = h('img', { class: 'scr-img', alt: '' });
   const cursor = h('div', { class: 'scr-cursor hidden', html: CURSOR_SVG });
@@ -724,16 +737,28 @@ function viewScreen() {
   const tool = (icon, label, onclick) => h('button', { class: 'scr-btn', type: 'button', onclick, html: svg(icon) + `<span>${label}</span>` });
   const handBtn = tool('hand', 'Verschieben', () => { s.hand = !s.hand; handBtn.classList.toggle('on', s.hand); });
   const keysBtn = tool('command', 'Tasten', () => { keysPanel.classList.toggle('hidden'); keysBtn.classList.toggle('on', !keysPanel.classList.contains('hidden')); setTimeout(layout, 50); });
-  const qualBtn = tool('gauge', 'Auto', () => { s.saver = !s.saver; qualBtn.querySelector('span').textContent = s.saver ? 'Sparsam' : 'Auto'; qualBtn.classList.toggle('on', s.saver); s.frameId = ''; });
+  const qualBtn = tool('gauge', s.saver ? 'Sparsam' : 'Auto', () => { s.saver = !s.saver; qualBtn.querySelector('span').textContent = s.saver ? 'Sparsam' : 'Auto'; qualBtn.classList.toggle('on', s.saver); s.frameId = ''; persist(); });
+  qualBtn.classList.toggle('on', s.saver);
+  const fillBtn = tool('expand', s.fill ? 'Füllen' : 'Ganz', () => { s.fill = !s.fill; fillBtn.querySelector('span').textContent = s.fill ? 'Füllen' : 'Ganz'; centerView(); persist(); });
+  const picker = h('input', { type: 'file', multiple: true, class: 'hidden' });
+  picker.addEventListener('change', safe(async () => { const files = [...picker.files]; picker.value = ''; if (files.length) await uploadToDesktop(files); }));
   const bar = h('div', { class: 'scr-bar' },
     tool('close', 'Schließen', () => closeView()),
     tool('keyboard', 'Tastatur', () => { kbd.value = ' '; kbd.focus(); }),
-    keysBtn, handBtn, qualBtn);
+    keysBtn, handBtn, fillBtn,
+    tool('fullscreen', 'Vollbild', () => setFull(true)),
+    state.info.desktop ? tool('upload', 'Hochladen', () => picker.click()) : null,
+    qualBtn);
   bar.firstChild.classList.add('scr-close');
+  // Griff am linken Rand holt die Leiste im Vollbild zurueck
+  const handle = h('button', { class: 'scr-handle', type: 'button', 'aria-label': 'Leiste zeigen', html: svg('chevron'),
+    onpointerdown: (e) => e.stopPropagation(), onclick: () => setFull(false) });
+  wrap.append(handle);
 
   const body = openView('Bildschirm', { cls: 'scr' });
-  body.append(wrap, keysPanel, bar, kbd);
+  body.append(wrap, keysPanel, bar, kbd, picker);
   document.body.classList.add('screen-on');
+  document.body.classList.toggle('scr-fullscreen', s.full);
   toNative('orient:all');
 
   /* Darstellung: Bild einpassen, zoomen, verschieben */
@@ -742,11 +767,28 @@ function viewScreen() {
     s.ww = r.width;
     s.wh = r.height;
     if (!s.sw) return;
-    s.base = Math.min(s.ww / s.sw, s.wh / s.sh);
+    s.base = (s.fill ? Math.max : Math.min)(s.ww / s.sw, s.wh / s.sh);
     img.style.width = s.sw * s.base + 'px';
     img.style.height = s.sh * s.base + 'px';
     clampPan();
     apply();
+  }
+  /* Neu ausrichten: Zoom zuruecksetzen; beim Fuellen unten buendig, damit die Taskleiste sichtbar bleibt */
+  function centerView() {
+    s.z = 1;
+    layout();
+    if (!s.sw) return;
+    s.px = (s.ww - s.sw * s.base) / 2;
+    s.py = s.fill ? s.wh - s.sh * s.base : (s.wh - s.sh * s.base) / 2;
+    clampPan();
+    apply();
+  }
+  function setFull(on) {
+    s.full = on;
+    document.body.classList.toggle('scr-fullscreen', on);
+    if (on) { keysPanel.classList.add('hidden'); keysBtn.classList.remove('on'); }
+    persist();
+    setTimeout(centerView, 80);
   }
   function clampPan() {
     const w = s.sw * s.base * s.z, hh = s.sh * s.base * s.z;
@@ -769,21 +811,34 @@ function viewScreen() {
     const x = +m[1], y = +m[2];
     if (x < 0 || y < 0 || x > s.sw || y > s.sh) return cursor.classList.add('hidden');
     cursor.classList.remove('hidden');
-    cursor.style.left = (x / s.sw) * s.sw * s.base + 'px';
-    cursor.style.top = (y / s.sh) * s.sh * s.base + 'px';
+    cursor.style.left = x * s.base + 'px';
+    cursor.style.top = y * s.base + 'px';
+    if (hdr !== s.lastCur && !g && (s.fill || s.z > 1)) {
+      const m2 = 30, dx = s.px + x * s.base * s.z, dy = s.py + y * s.base * s.z;
+      if (dx < m2) s.px += m2 - dx; else if (dx > s.ww - m2) s.px -= dx - (s.ww - m2);
+      if (dy < m2) s.py += m2 - dy; else if (dy > s.wh - m2) s.py -= dy - (s.wh - m2);
+      clampPan();
+      apply();
+    }
+    s.lastCur = hdr;
   }
 
-  /* Bilder holen: immer erst das naechste, wenn das vorige da ist */
-  async function loop() {
+  /* Bilder holen: zwei Anfragen gleichzeitig unterwegs, damit die Wartezeit im Netz nicht doppelt zaehlt */
+  async function worker() {
     while (s.active) {
       if (document.hidden) { await sleep(500); continue; }
-      const want = Math.round(Math.max(s.ww, 320) * (window.devicePixelRatio || 2) * Math.min(s.z, 2.5));
-      const w = Math.min(s.saver ? 1100 : 1920, want);
-      const q = s.saver ? 35 : 60;
+      const want = Math.max(s.ww, 320) * (window.devicePixelRatio || 2) * Math.min(s.z, 2.5);
+      // Auto: 1600 px reicht fuer die Gesamtansicht (halbe Datenmenge), beim Zoomen volle Aufloesung
+      const cap = s.saver ? 1100 : s.z > 1.3 ? 1920 : 1600;
+      const w = Math.max(320, Math.round(Math.min(cap, want) * (s.saver ? 1 : s.factor)));
+      const q = s.saver ? 35 : 55;
+      const seq = ++s.reqSeq;
+      const t0 = performance.now();
       try {
-        const res = await fetch(`/api/screen/frame?w=${w}&q=${q}`, { headers: { 'X-MyPC': '1', 'X-Since': s.frameId } });
+        // eigene Nummer + no-store: sonst haelt der Browser die zweite Anfrage an dieselbe Adresse zurueck
+        const res = await fetch(`/api/screen/frame?w=${w}&q=${q}&n=${seq}`, { cache: 'no-store', headers: { 'X-MyPC': '1', 'X-Since': s.frameId } });
         if (!s.active) return;
-        if (res.status === 401) { showLock('Bitte neu anmelden'); return; }
+        if (res.status === 401) { s.active = false; showLock('Bitte neu anmelden'); return; }
         if (res.status !== 200 && res.status !== 204) {
           const err = (await res.json().catch(() => ({}))).error || 'Fehler ' + res.status;
           status.textContent = err;
@@ -792,16 +847,33 @@ function viewScreen() {
           continue;
         }
         const size = /^(\d+)x(\d+)$/.exec(res.headers.get('X-Screen') || '');
-        if (size && (+size[1] !== s.sw || +size[2] !== s.sh)) { s.sw = +size[1]; s.sh = +size[2]; layout(); }
+        if (size && (+size[1] !== s.sw || +size[2] !== s.sh)) { s.sw = +size[1]; s.sh = +size[2]; centerView(); }
         if (res.status === 200) {
           const blob = await res.blob();
-          const url = URL.createObjectURL(blob);
-          img.src = url;
-          try { await img.decode(); } catch { /* naechstes Bild */ }
-          if (s.url) URL.revokeObjectURL(s.url);
-          s.url = url;
-          s.frameId = res.headers.get('X-Frame-Id') || '';
-          s.frames++;
+          const id = res.headers.get('X-Frame-Id') || '';
+          if (seq > s.shownSeq) {
+            const url = URL.createObjectURL(blob);
+            const pic = new Image();
+            pic.src = url;
+            try { await pic.decode(); } catch { /* naechstes Bild */ }
+            if (seq > s.shownSeq && s.active) {
+              s.shownSeq = seq;
+              img.src = url;
+              if (s.url) URL.revokeObjectURL(s.url);
+              s.url = url;
+              s.frameId = id;
+              s.frames++;
+            } else {
+              URL.revokeObjectURL(url);
+            }
+          }
+          // Auto: Aufloesung an die gemessene Geschwindigkeit anpassen
+          const dt = performance.now() - t0;
+          s.lat = s.lat ? s.lat * 0.8 + dt * 0.2 : dt;
+          if (!s.saver) {
+            if (s.lat > 380) s.factor = Math.max(0.45, s.factor * 0.9);
+            else if (s.lat < 200) s.factor = Math.min(1, s.factor * 1.05);
+          }
         } else {
           await sleep(120);
         }
@@ -819,6 +891,13 @@ function viewScreen() {
         await sleep(1000);
       }
     }
+  }
+
+  async function uploadToDesktop(files) {
+    for (let i = 0; i < files.length; i++) {
+      await uploadFile(state.info.desktop, files[i], (pr) => toast(`Hochladen ${i + 1}/${files.length}: ${Math.round(pr * 100)} %`, false, 600000));
+    }
+    toast(files.length === 1 ? `Auf dem Desktop: ${files[0].name}` : `${files.length} Dateien auf dem Desktop`);
   }
 
   /* Eingaben der Reihe nach senden; Mausbewegungen werden zusammengefasst */
@@ -971,12 +1050,13 @@ function viewScreen() {
     if (s.url) URL.revokeObjectURL(s.url);
     window.removeEventListener('resize', onResize);
     if (window.visualViewport) window.visualViewport.removeEventListener('resize', onResize);
-    document.body.classList.remove('screen-on');
+    document.body.classList.remove('screen-on', 'scr-fullscreen');
     kbd.blur();
     toNative('orient:portrait');
   };
   requestAnimationFrame(layout);
-  loop();
+  worker();
+  setTimeout(worker, 150);
 }
 
 /* Einstellungen */
@@ -1035,5 +1115,7 @@ document.addEventListener('visibilitychange', () => {
   if (!$('#offline').classList.contains('hidden')) boot();
 });
 if (window.visualViewport) { window.visualViewport.addEventListener('resize', fitViewport); fitViewport(); }
+window.addEventListener('resize', fitViewport);
+window.addEventListener('orientationchange', () => setTimeout(fitViewport, 300));
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 boot();

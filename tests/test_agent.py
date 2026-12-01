@@ -129,6 +129,7 @@ class AgentTest(unittest.TestCase):
         st, d = self.api("GET", "/api/info")
         self.assertEqual(st, 200)
         self.assertIn("name", d)
+        self.assertTrue(os.path.isdir(d["desktop"]))
         st, d = self.api("GET", "/api/status")
         self.assertEqual(st, 200)
         self.assertGreater(d["mem"]["total"], 0)

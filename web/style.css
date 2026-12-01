@@ -203,3 +203,10 @@ svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width:
   body.screen-on .scr-bar { padding: 6px max(10px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left)); }
   body.screen-on .scr-keys { padding-left: max(10px, env(safe-area-inset-left)); padding-right: max(10px, env(safe-area-inset-right)); }
 }
+
+/* Vollbild: Leiste weg, Griff am linken Rand holt sie zurueck */
+.scr-handle { display: none; position: absolute; left: 0; top: 50%; transform: translateY(-50%); width: 24px; height: 66px;
+  place-items: center; border-radius: 0 14px 14px 0; background: rgba(30, 38, 58, .55); color: #fff; z-index: 2; }
+.scr-handle svg { width: 18px; height: 18px; }
+body.scr-fullscreen .scr-handle { display: grid; }
+body.scr-fullscreen .scr-bar, body.scr-fullscreen .scr-keys, body.scr-fullscreen .view-head { display: none; }
